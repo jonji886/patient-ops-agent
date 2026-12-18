@@ -78,6 +78,8 @@ class AgentRun(BaseModel):
     verification_level: str
     verified_at: datetime
     operation_id: Optional[str] = None
+    execution_started_at: Optional[datetime] = None
+    recovery_lease_until: Optional[datetime] = None
     intent: Optional[str] = None
     run_status: AgentRunStatus = AgentRunStatus.ACTIVE
     workflow_step: WorkflowStep = WorkflowStep.INIT
@@ -87,6 +89,7 @@ class AgentRun(BaseModel):
     service_item_name: Optional[str] = None
     clinic_id: Optional[str] = None
     doctor_id: Optional[str] = None
+    doctor_preference_explicit: bool = False
     requested_date: Optional[str] = None
     requested_period: Optional[str] = None
     candidate_slot_ids: List[str] = Field(default_factory=list)
@@ -168,6 +171,8 @@ class OutboxEvent(BaseModel):
     attempt_count: int = 0
     next_attempt_at: datetime
     created_at: datetime
+    lease_owner: Optional[str] = None
+    lease_until: Optional[datetime] = None
 
 
 class ToolExecution(BaseModel):
@@ -183,3 +188,4 @@ class ToolExecution(BaseModel):
     error_code: Optional[str] = None
     started_at: datetime
     completed_at: datetime
+    duration_ms: Optional[float] = None

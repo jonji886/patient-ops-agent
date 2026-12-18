@@ -2,6 +2,8 @@
 
 > 本文定义 Patient Ops Agent MVP 的整体技术设计。需求、业务范围和验收标准以 [`SPEC.md`](../SPEC.md) 为准；领域术语以 [`CONTEXT.md`](../CONTEXT.md) 为准。
 
+> 本文混合记录当前实现和目标设计。第 9 节仅为尚未实现的 LangGraph 候选方案，其余涉及目标能力的内容按本节及代码和测试核对。当前工作流使用 Python 状态机，尚未使用 LangGraph Checkpoint。Outbox 使用租约和 PostgreSQL `SKIP LOCKED` 领取。已在隔离 Supabase schema 验证两个连接竞争、旧租约提交拦截及领取后终止进程再恢复，真实外部服务故障仍未验证。
+
 ---
 
 ## 1. 文档信息
@@ -11,7 +13,7 @@
 | 文档职责 | 整体技术设计 |
 | 对应规格 | `SPEC.md` v0.4 |
 | 架构范围 | 创建预约、查询预约、取消预约、人工接管 |
-| 核心运行时 | Python、FastAPI、LangGraph、SQLite（本地）/ PostgreSQL（部署验证） |
+| 核心运行时 | Python、FastAPI、显式状态机、SQLite（本地）/ PostgreSQL（含 Supabase） |
 | LLM Provider | DeepSeek，通过 Provider Adapter 接入 |
 | 部署目标 | 默认本地单进程 SQLite；Docker Compose PostgreSQL 验证 Profile |
 | 文档状态 | MVP Baseline |
@@ -49,7 +51,7 @@
 
 | 决策 | 选择 | 原因 |
 |---|---|---|
-| 工作流运行时 | LangGraph | 支持显式节点、条件边、Checkpoint 与人工中断恢复 |
+| 工作流运行时 | Python 状态机 | 显式业务状态与持久化；LangGraph 是下文保留的候选设计 |
 | API 框架 | FastAPI | 统一 Pydantic Contract、异步 HTTP 与 OpenAPI 输出 |
 | 本地数据库 | SQLite | 零服务依赖、单进程演示和可恢复状态 |
 | 部署验证数据库 | PostgreSQL | 验证事务、唯一约束、行级并发和 Outbox Worker 竞争领取 |
@@ -70,7 +72,7 @@
 |---|---|---|
 | 安全性 | 未授权写 Tool 调用为 0 | Actor Context、资源归属、Policy、Confirmation、执行权检查 |
 | 一致性 | 重复预约为 0 | Operation、Idempotency Record、Slot 原子更新、唯一约束 |
-| 可恢复性 | UNKNOWN Outcome 可对账 | Checkpoint、Operation Result API、Reconciliation 节点 |
+| 可恢复性 | UNKNOWN Outcome 可对账 | 持久化 Run、Operation Result API 和 Reconciliation |
 | 可审计性 | 关键决策可重放解释 | Audit Event、Tool Attempt、State Transition、Trace ID |
 | 可测试性 | 确定性层不依赖真实 LLM | Provider Fake、Clock Port、Gateway Stub、故障注入 |
 | 可替换性 | Mock 可替换为真实系统适配器 | Port / Gateway 边界，不泄漏外部 DTO 到 Domain |
@@ -143,7 +145,7 @@ flowchart TB
     end
 
     subgraph Application
-        AgentAPI[agent-api\nFastAPI + LangGraph]
+        AgentAPI[agent-api\nFastAPI + Python 状态机]
         Worker[agent-worker\nOutbox + Reconciliation]
         PatientAPI[patient-ops-mock\nFastAPI]
         ClinicAPI[clinic-core-mock\nFastAPI]
@@ -181,7 +183,7 @@ flowchart TB
 
 | 进程 | 职责 | 不负责 |
 |---|---|---|
-| `agent-api` | 对话命令、LangGraph 执行、确认、Policy、人工操作 API、查询 Run | 后台轮询重试、直接修改 Mock 数据 |
+| `agent-api` | 对话命令、状态机执行、确认、Policy、人工操作 API、查询 Run | 后台轮询重试、直接修改 Mock 数据 |
 | `agent-worker` | 领取 Outbox、执行运营回写和通知、驱动延迟 Reconciliation | 解析患者自然语言、改变业务规则 |
 | `patient-ops-mock` | Patient、Fact、Consent、NBA、AgentResult | 预约、Agent State、LLM 调用 |
 | `clinic-core-mock` | Clinic、Service Item、Doctor、Slot、Appointment、外部幂等结果 | 患者运营事实、Agent Run |
@@ -204,6 +206,15 @@ web（React 构建产物 + Nginx，同源代理 `/api`）
 
 DeepSeek 是外部服务，不进入 Compose。无 `DEEPSEEK_API_KEY` 时，确定性测试和本地固定响应模式仍应可运行；真实自然语言演示才要求密钥。
 
+### 5.5 Supabase 托管 PostgreSQL Profile
+
+Supabase 复用的就是 5.2 的 PostgreSQL Profile：同一套 SQLAlchemy 原生 SQL、三个 Schema（`agent_ops` / `patient_ops` / `clinic_core`）与三个最小权限角色，不新增业务分支。差异只在连接与初始化：
+
+- **连接规范化**：`patient_ops_agent/db.py` 统一把 `postgresql://` / `postgres://` 规范为 `postgresql+psycopg://`（项目只安装 psycopg 3 驱动），并对 Supabase 主机自动补充 `sslmode=require`。
+- **连接池**：推荐使用 Session pooler（端口 5432）；若使用 Transaction pooler（端口 6543），自动设置 `prepare_threshold=None` 关闭服务端 prepared statements。
+- **初始化**：`patient-ops-supabase-setup` 从三个业务连接串的用户名与密码创建/同步 `agent_app`、`patient_ops_app`、`clinic_core_app`，再幂等执行 `infra/postgres/` 的 Migration。该命令是部署运维工具，不参与运行时请求链路。
+- **运行时拓扑**：与 5.2 相同，本地需分别启动 `agent-api`、`agent-worker` 与两个 Mock 服务；免费计划闲置暂停与数据非自动迁移属于运维注意事项，见 README。
+
 ---
 
 ## 6. 组件职责与依赖方向
@@ -213,7 +224,7 @@ DeepSeek 是外部服务，不进入 Compose。无 `DEEPSEEK_API_KEY` 时，确�
 ```mermaid
 flowchart LR
     API[API / Commands]
-    Workflow[Workflow / LangGraph]
+    Workflow[Workflow / Python 状态机]
     Domain[Domain State / Events]
     Policy[Policy]
     Tools[Tool Executor]
@@ -255,14 +266,14 @@ Domain 和 Policy 不得 import FastAPI、数据库 ORM、HTTP Client、DeepSeek
 | 模块 | 输入 | 输出 |
 |---|---|---|
 | `api` | HTTP Command、Actor Context | Command Result、Run View |
-| `workflow` | Domain Event、Checkpoint State | 下一节点、Tool Command、Patient Reply |
+| `workflow` | Domain Event、持久化 Run | 下一状态、Tool Command、Patient Reply |
 | `domain` | 已验证数据 | State、Event、Value Object、Enum |
 | `policy` | Actor、State、Action、Confirmation | Allow / Deny + Reason Code |
 | `tools` | 已获准 Tool Command | 统一 Tool Result |
 | `ports` | 领域级请求 | 领域级响应或统一错误 |
 | `gateways` | 领域级请求 | HTTP DTO 映射、Timeout、Correlation ID |
 | `llm` | Prompt Input | `UnderstandingResult` |
-| `persistence` | Repository Command | 事务、Checkpoint、Audit、Outbox |
+| `persistence` | Repository Command | 事务、Run、Trace、Outbox |
 | `observability` | Trace Context、Event | Log、Metric、Trace |
 
 ### 6.3 禁止依赖
@@ -329,7 +340,7 @@ GET  /api/v1/admin/audit                       # Admin：由持久化 Trace 投�
 - 每个 Command 携带 `request_id`；
 - 写 Command 使用 Actor Token 并校验 `state_version`；
 - Confirmation Command 携带服务器生成的 `confirmation_id`，不接受客户端自造业务参数；
-- API 返回最新 Run View，不把内部 Checkpoint 完整暴露给客户端；
+- API 返回最新 Run View，不把内部持久化状态完整暴露给客户端；
 - HTTP 成功仅代表命令被接受，业务完成状态以 Run View 为准；
 - 重复 Command 使用 `request_id` 返回原结果或当前资源状态。
 
@@ -389,7 +400,9 @@ Workflow 只处理统一结果，不依赖某个 Mock API 的原始异常类型�
 
 ---
 
-## 9. LangGraph 工作流设计
+## 9. LangGraph 候选设计（尚未实现）
+
+本节及其节点、中断、Checkpoint 均为候选方案，不描述当前运行链路。
 
 ### 9.1 顶层图
 
@@ -575,6 +588,8 @@ MVP 不向 DeepSeek 暴露 `create_appointment`、`cancel_appointment`、`writeb
 
 ## 11. Tool Executor 与 Gateway
 
+当前 Clinic Core 和 Patient Ops Gateway 已接入进程内熔断器，5xx、429 和传输错误参与熔断，业务冲突不计入。熔断状态不跨进程共享，其他适配器不自动继承该能力。
+
 ### 11.1 执行管线
 
 ```mermaid
@@ -646,7 +661,7 @@ PostgreSQL 验证 Profile 使用一个 PostgreSQL 实例，创建三个 Schema �
 
 | Schema | Owner Role | 允许访问的进程 | 主要数据 |
 |---|---|---|---|
-| `agent_ops` | `agent_app` | `agent-api`、`agent-worker` | Run、Checkpoint、Confirmation、ToolExecution、Audit、Outbox、ManualTask |
+| `agent_ops` | `agent_app` | `agent-api`、`agent-worker` | Run、Confirmation、ToolExecution、Trace、Outbox、ManualTask |
 | `patient_ops` | `patient_ops_app` | `patient-ops-mock` | Patient、Fact、Consent、NBA、AgentResult、Writeback Idempotency |
 | `clinic_core` | `clinic_core_app` | `clinic-core-mock` | Clinic、ServiceItem、Doctor、Slot、Appointment、OperationResult |
 
@@ -664,30 +679,27 @@ PostgreSQL 验证 Profile 使用一个 PostgreSQL 实例，创建三个 Schema �
 
 ```text
 conversations
-conversation_messages
 agent_runs
-confirmation_records
-operations
+confirmations
 tool_executions
-audit_events
+trace_events
 outbox_events
 manual_tasks
-command_receipts
-langgraph_checkpoints（由 Checkpointer 管理）
+command_results
 ```
 
-关键索引和约束：
+以下索引和约束是目标设计，当前迁移及实际约束以 infra/postgres/003_agent_ops_tables.sql 为准：
 
 ```text
 agent_runs.id                         PRIMARY KEY
 agent_runs.operation_id               UNIQUE WHERE operation_id IS NOT NULL
 agent_runs.state_version               NOT NULL
-confirmation_records.parameter_hash    NOT NULL
+confirmations.parameter_hash    NOT NULL
 operations.id                          PRIMARY KEY
 tool_executions(operation_id, attempt_no) UNIQUE
 outbox_events(status, next_attempt_at)  INDEX
 manual_tasks(run_id)                    UNIQUE WHERE status IN ('OPEN', 'ASSIGNED')
-command_receipts(request_id, actor_id)  UNIQUE
+command_results(request_id, actor_id)  UNIQUE
 ```
 
 ### 12.3 `clinic_core` 核心表
@@ -727,7 +739,7 @@ operation_results
 
 `agent_results.operation_id` 唯一，保证 Outbox Worker 重复回写返回同一结果。
 
-### 12.5 数据保留和脱敏
+### 12.5 数据保留和脱敏（目标设计）
 
 - Synthetic Message 可为演示保留，但不在 Audit 中重复保存全文；
 - ToolExecution 只保存经过 Redactor 的字段；
@@ -737,17 +749,17 @@ operation_results
 
 ### 12.6 权威事实顺序
 
-不同数据使用不同事实来源，恢复时不得把完整 Checkpoint 无条件覆盖到业务表：
+不同数据使用不同事实来源。当前控制位置保存在 Run 中：
 
 | 数据 | 权威事实来源 |
 |---|---|
 | Patient、Fact、Consent、NBA | Patient Ops API |
 | Clinic、ServiceItem、Doctor、Slot、Appointment | Clinic Core API |
 | Operation、Attempt、Audit、Outbox、ManualTask、Execution Owner | `agent_ops` Domain 表 |
-| Workflow 当前控制位置 | LangGraph Checkpoint |
-| Run 列表与 UI 摘要 | `agent_runs` Projection，可从 Domain 表和 Checkpoint 修复 |
+| Workflow 当前控制位置 | `agent_runs` 中的 workflow_step 和 run_status |
+| Run 列表与 UI 摘要 | `agent_runs` 中持久化的 Run |
 
-标准 LangGraph Checkpointer 与 Domain Repository 不假设共享同一数据库事务。恢复策略依赖稳定 Operation、幂等 API 和服务器事实，而不是伪造跨存储原子性。
+恢复依赖 Run 中保存的 operation_id、上游幂等操作查询与服务器事实。当前没有 LangGraph Checkpointer。
 
 ---
 
@@ -788,28 +800,26 @@ WHERE id = :run_id
   AND state_version = :expected_version;
 ```
 
-影响行数为 0 时返回 `STATE_VERSION_CONFLICT`。系统重新加载 Checkpoint 与 Run Projection；连续冲突才进入 Human Handoff。
+影响行数为 0 时返回 `STATE_VERSION_CONFLICT`。调用方需要重新读取 Run 并处理冲突，具体冲突处理以代码和测试为准。
 
 ### 13.3 核心结果与 Outbox
 
 Agent 核验 Clinic Core 结果后，在一个 `agent_ops` 本地事务中：
 
 ```text
-更新 Operation = SUCCEEDED
 更新 Run.core_business_status = SUCCEEDED
 插入 PATIENT_OPS_WRITEBACK Outbox Event
 插入 PATIENT_NOTIFICATION Outbox Event（Consent 允许时）
-追加 Audit Event
 COMMIT
 ```
 
-Graph 在该节点成功返回后写入下一 Checkpoint。若 Checkpoint 写入失败，`operations` 和 Outbox 仍是权威记录；恢复逻辑读取它们后将 Graph 路由到已核验结果之后，不重复执行核心 Tool。
+Trace 写入是独立步骤，不能假设与 Outbox 共用事务。当前没有 Graph Checkpoint。恢复过程读取持久化 Run 与上游操作结果，按已有 operation_id 对账。
 
 这不是跨系统分布式事务。Clinic Core Appointment 已经是服务器事实；Agent 的本地事务保证“只要记录核心成功，就不会漏掉需要执行的外围副作用”。
 
 ### 13.4 Outbox Worker
 
-Worker 使用 PostgreSQL 行级领取：
+Worker 使用 PostgreSQL 行级领取。当前每次领取一条，在 JSON 中保存租约所有者和过期时间，不引入 PROCESSING 状态：
 
 ```text
 BEGIN
@@ -819,7 +829,7 @@ WHERE status IN ('PENDING', 'RETRY_SCHEDULED')
 ORDER BY created_at
 FOR UPDATE SKIP LOCKED
 LIMIT :batch_size
-标记 PROCESSING + worker_id + lease_expires_at
+保存 lease_owner + lease_until，保留原状态
 COMMIT
 ```
 
@@ -836,11 +846,11 @@ COMMIT
 execution_owner = OPERATOR
 run_status = WAITING_HUMAN
 workflow_step = NEED_HUMAN
-追加 Audit Event
 COMMIT
+之后单独写入 Trace
 ```
 
-Graph 随后持久化 `wait_human` Checkpoint。只创建 Manual Task 而不切换 `execution_owner` 视为失败，不得部分提交；即使 Checkpoint 暂时落后，Tool Guard 也必须以 Domain 表中的 `execution_owner` 为准。
+Manual Task 与执行权切换需要在本地事务中共同持久化。后续操作以持久化 Run 中的 `execution_owner` 为准。
 
 ---
 
@@ -987,7 +997,7 @@ sequenceDiagram
 | 结果未知 | 写请求 Timeout | Reconciliation | 查询 Operation Result，禁止新 Operation |
 | 响应非法 | HTTP 200 但 Schema 错误 | Gateway | 视为 UNKNOWN 或 Invalid Response，进入安全恢复 |
 | LLM 失败 | 空内容、截断、JSON Invalid | LLM Adapter | 不执行 Tool，有限重试或澄清 |
-| 持久化失败 | Checkpoint / Audit / Outbox 失败 | Agent | 不继续写业务 Tool；返回可恢复错误 |
+| 持久化失败 | Run / Trace / Outbox 失败 | Agent | 不继续写业务 Tool；返回可恢复错误 |
 | 重试耗尽 | Upstream 长期不可用 | Handoff | 创建 Manual Task，转移执行权 |
 
 ### 15.2 Timeout 预算
@@ -1132,6 +1142,8 @@ llm_token_total{provider,model,type}
 ---
 
 ## 18. 测试架构
+
+当前契约测试覆盖文档结构、部分路径，以及运行指标和创建会话响应。其余接口的完整请求、响应和错误语义仍需补充契约验证。
 
 ### 18.1 测试分层
 
@@ -1351,7 +1363,7 @@ Mock 服务内嵌于同一包（`mocks/`），在 SQLite 本地 Profile 中通�
 
 | 风险 | 后果 | 缓解 |
 |---|---|---|
-| LangGraph State 与 Run Projection 不一致 | UI 与恢复状态冲突 | 明确权威事实顺序、版本检查、恢复时重建 Projection |
+| 持久化 Run 与外部业务事实不一致 | UI 与实际预约状态冲突 | 稳定 operation_id、版本检查和上游结果对账 |
 | DeepSeek JSON 合法但语义错误 | 错误实体进入流程 | Pydantic + 枚举 + 业务 ID 解析 + Patient Confirmation |
 | 透明 HTTP Retry 重复写 | 重复预约 | 写请求禁止透明 Retry、稳定 Operation、幂等键 |
 | 多 Worker 重复处理 Outbox | 重复回写或通知 | `SKIP LOCKED`、Lease、目标接口幂等 |
@@ -1370,7 +1382,7 @@ Mock 服务内嵌于同一包（`mocks/`），在 SQLite 本地 Profile 中通�
 - [x] 哪些进程运行、各自负责什么；
 - [x] Patient Ops、Clinic Core 与 Agent 的数据归属；
 - [x] Agent 内部模块和依赖方向；
-- [x] LangGraph 节点、中断、Checkpoint 与恢复方式；
+- [x] 当前状态机及恢复边界，LangGraph 候选方案另行标注；
 - [x] DeepSeek 在哪里接入以及不能做什么；
 - [x] 正常预约如何完成；
 - [x] 写请求 Timeout 后如何对账；

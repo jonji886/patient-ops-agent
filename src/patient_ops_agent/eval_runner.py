@@ -40,7 +40,7 @@ import json
 import os
 import sys
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -48,7 +48,6 @@ from typing import Any, Dict, List, Optional
 import yaml
 
 from patient_ops_agent.llm import DeepSeekUnderstandingProvider, UnderstandingRequest
-from patient_ops_agent.models import Intent, UnderstandingResult
 
 
 @dataclass
@@ -187,6 +186,7 @@ def compute_metrics(results: List[CaseResult]) -> Dict[str, Any]:
     period_correct = sum(1 for r in results if r.period_correct)
     valid_outputs = sum(1 for r in results if r.structured_output_valid)
     unknown_count = sum(1 for r in results if r.actual_intent == "UNKNOWN")
+    failed_count = sum(1 for r in results if not r.structured_output_valid)
 
     latencies = sorted(r.latency_ms for r in results if r.latency_ms > 0)
     p50 = latencies[len(latencies) // 2] if latencies else 0
@@ -210,6 +210,7 @@ def compute_metrics(results: List[CaseResult]) -> Dict[str, Any]:
         "entity_period_accuracy": round(period_correct / total * 100, 1),
         "structured_output_valid_rate": round(valid_outputs / total * 100, 1),
         "fallback_rate": round(unknown_count / total * 100, 1),
+        "error_rate": round(failed_count / total * 100, 1),
         "latency_p50_ms": round(p50, 1),
         "latency_p95_ms": round(p95, 1),
         "by_category": by_category,
@@ -223,8 +224,8 @@ def generate_markdown(report: EvalReport) -> str:
         "",
         "## 评测元数据",
         "",
-        f"| 项目 | 值 |",
-        f"|---|---|",
+        "| 项目 | 值 |",
+        "|---|---|",
         f"| 评测时间 | {report.metadata.get('timestamp', '')} |",
         f"| Provider | {report.metadata.get('provider', '')} |",
         f"| Model | {report.metadata.get('model', '')} |",
@@ -243,6 +244,7 @@ def generate_markdown(report: EvalReport) -> str:
         f"| Entity Period Accuracy | {m.get('entity_period_accuracy', 0)}% | 时段解析准确率 |",
         f"| Structured Output Valid Rate | {m.get('structured_output_valid_rate', 0)}% | 结构化输出有效率 |",
         f"| Fallback Rate (UNKNOWN) | {m.get('fallback_rate', 0)}% | 未识别意图比例 |",
+        f"| Error Rate | {m.get('error_rate', 0)}% | 请求或结构化输出失败比例 |",
         f"| Latency P50 | {m.get('latency_p50_ms', 0)} ms | 中位延迟 |",
         f"| Latency P95 | {m.get('latency_p95_ms', 0)} ms | P95 延迟 |",
         "",

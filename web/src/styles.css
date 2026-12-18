@@ -123,6 +123,10 @@ textarea { min-height: 48px; resize: vertical; }
 .demo-scenario em { color: #4338ca; }
 .demo-scenario > i { flex: 0 0 auto; color: #4338ca; font-size: 12px; font-style: normal; font-weight: 700; }
 .demo-scenario-hint { margin: 12px 0 0; color: #4338ca; font-size: 12px; line-height: 1.45; }
+.demo-scenario-details { margin-bottom: 4px; }
+.demo-scenario-details > summary { cursor: pointer; border: 1px solid #c7d2fe; border-radius: 8px; background: #f5f3ff; color: #4338ca; font-size: 13px; font-weight: 600; padding: 10px 14px; list-style: none; }
+.demo-scenario-details > summary::-webkit-details-marker { display: none; }
+.demo-scenario-details[open] > summary { margin-bottom: 10px; }
 .trace-timeline { border-color: #dbeafe; background: #fbfdff; }
 .trace-timeline > .card-heading { align-items: center; }
 .trace-timeline ol { display: grid; gap: 0; margin: 14px 0 0; padding: 0; list-style: none; }

@@ -1,0 +1,82 @@
+name: CI
+
+# Deterministic gate: no network, no model key, no database service. The real
+# model evaluation stays a separate, opt-in command (see docs/evaluation.md).
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.11"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install package with dev and postgres extras
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install '.[dev,postgres]'
+      - name: Lint (defect rules only)
+        run: python -m ruff check .
+      - name: Deterministic test suite
+        env:
+          APP_ENV: test
+          LLM_PROVIDER: fake
+          LARK_SYNTHETIC_SYNC_ENABLED: "false"
+          ENABLE_DEMO_SCENARIOS: "true"
+        run: python -m pytest
+
+  web:
+    name: Web typecheck, build and E2E
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      # The E2E suite spawns the FastAPI app itself, so Python deps are needed here.
+      - name: Install backend for the E2E harness
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install '.[dev]'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install web dependencies
+        working-directory: web
+        run: npm ci
+      - name: Typecheck and production build
+        working-directory: web
+        run: npm run build
+      - name: Install Playwright Chrome
+        working-directory: web
+        run: npx playwright install --with-deps chrome
+      - name: End-to-end scenarios
+        working-directory: web
+        run: npm run test:e2e
+
+  image:
+    name: Container images build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build agent image
+        run: docker build -t patient-ops-agent:ci .
+      - name: Build web image
+        run: docker build -t patient-ops-agent-web:ci ./web

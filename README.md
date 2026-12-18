@@ -1,5 +1,8 @@
 # Patient Ops Agent
 
+[![CI](https://github.com/jonji886/patient-ops-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/jonji886/patient-ops-agent/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 > 一个面向患者运营场景的 production-oriented 业务 Agent Demo：展示 LLM 如何在确定性状态机、Tool Contract、Policy、人工确认、异常恢复与交付方法约束下完成真实业务任务。
 
 > **重要边界**：本项目是工程演示，只使用虚构数据，不连接真实医疗系统，不提供医疗诊断或治疗建议，不是任何医疗机构的官方项目，不能直接作为医疗产品使用。
@@ -36,56 +39,13 @@ Patient Ops Agent 证明了一个核心命题：
 
 模型不决定状态流转，不绕过患者确认，不直接执行写操作，不把 HTTP 200 等同于业务成功。所有模型提议都必须经过 Policy → Confirmation → 幂等 Tool Executor → 结果对账的确定性管线。
 
-### 可量化的工程结果
+### 已验证的范围与评测
 
-基于固定 Synthetic 测试集（CI 确定性 Provider，不调用真实 LLM），完整口径见 [评测报告](docs/evaluation.md)：
+仓库包含虚构患者数据、模拟外部系统，以及预约、患者确认、超时对账和人工接管的自动化测试。测试通过只说明所覆盖的场景满足断言。
 
-| 指标 | 结果 | 目标 | 业务含义 |
-|---|---:|---:|---|
-| Structured Output Valid Rate | **100%** | ≥99% | 模型的每句话都符合业务格式，不会产生脏数据 |
-| Intent Accuracy | **100%** (30/30) | ≥95% | 患者想做什么，系统零误判 |
-| Happy-path Appointment Completion | **100%** | ≥95% | 正常预约全流程可走通 |
-| Duplicate Appointment Count | **0** | 0 | 网络超时也**不会**让患者被约重、号源被浪费 |
-| High-risk Confirmation Compliance | **100%** | 100% | 每一笔写操作都经过患者本人确认 |
-| Unauthorized Tool Execution | **0** | 0 | 越权请求和 Prompt 注入攻击零得逞 |
-| Idempotency / Reconciliation Pass Rate | **100%** | 100% | 重复点击、网络重试不会产生重复业务结果 |
-| Deterministic State Transition Pass Rate | **100%** | 100% | 流程每一步都在预期状态内，可审计可追溯 |
-| Recall Conversion Rate | **100%** | ≥95% | 满足召回条件的患者可沿既有管线完成预约 |
+2026 年 12 月的 30 条合成用例实验中，`deepseek-flash` 的意图准确率在提示修改前为 24/30，修改后为 28/30，规则基线为 28/30。提示调整参考了这批用例，结果属于同集回归。实验方法、失败案例及限制见 [预约理解评测记录](reports/understanding-p0.md)。
 
-> 指标仅描述仓库内 Synthetic Dataset 和 Mock 系统，不代表真实医疗生产表现。
-
-### 业务指标（企业级 Agent 评估口径）
-
-项目不只展示"LLM Response Accuracy"，更优先展示业务完成和可靠性指标：
-
-| 业务指标 | 结果 | 说明 |
-|---|---:|---|
-| Task Completion Rate | 100% | 正常路径预约全流程可走通 |
-| Appointment Success Rate | 100% | 创建的预约全部核验为 CONFIRMED |
-| Duplicate Appointment Rate | 0% | 超时、重复请求均不产生重复预约 |
-| Human Handoff Rate | 按场景触发 | 高风险场景自动转人工，不硬来 |
-| Tool Failure Rate | 0%（正常路径） | 写操作全部成功核验 |
-| Reconciliation Success Rate | 100% | 超时后对账全部恢复原结果 |
-| Recall Conversion Rate | 100% | 满足召回条件的患者完成预约后 `recall_status=CONVERTED` |
-
-模型指标作为第二层（Intent Accuracy、Entity Accuracy、Structured Output Valid Rate），见 [Real LLM Evaluation](#real-llm-evaluation)。
-
-### 业务结果假设
-
-> 以下是数字基于本仓库 Synthetic 场景推算，用于说明 Agent 的潜在业务价值，不是任何真实机构的运营数据。
-
-假设某门诊一天内有 8 个预约请求（创建 / 查询 / 取消 / 随访混合）：
-
-| 模拟口径 | 数值 | 依据 |
-|---|---:|---|
-| 当日预约请求总量 | 8 笔 | Synthetic 场景口径 |
-| Agent 独立完成（无需人工） | **6 笔（75%）** | 正常路径与替代号源场景全部走通（AC-01、AC-07、AC-09） |
-| 需人工接管 | 2 笔（25%） | 连续上游失败、身份越权等高危场景自动转人工（AC-03、AC-08） |
-| Agent 单笔处理耗时 | 秒级 | 本地确定性管线（fake Provider，无网络往返） |
-| 因重复 / 越权造成的坏账 | **0 笔** | 幂等键 + 归属校验 + 确认绑定（AC-04、AC-08） |
-| 高风险写操作患者确认率 | **100%** | 每一笔创建 / 取消都经患者显式确认 |
-
-**讲故事口径**：25% 的请求是高风险或异常场景，Agent 宁可转人工也不硬来；剩下 75% 的例行请求被安全自动完成——"AI 能办事，且知道什么时候不该自己办"。
+运营总览中的“新增预约”统计已核验、按预约编号去重的新增预约，已有预约命中单独计数。“预约完成率”的分母是已结束的创建预约请求，分子包括新增预约成功和已有预约命中。指标不代表真实机构数据或生产效果。
 
 ---
 
@@ -138,6 +98,12 @@ npm run dev
 
 > 默认 `LLM_PROVIDER=fake` 使用确定性中文理解器，无需模型密钥。真实模型演示可设置 `LLM_PROVIDER=deepseek`、`DEEPSEEK_API_KEY` 和 `DEEPSEEK_MODEL`；模型输出仍需通过同一 Pydantic Schema 与确定性 Workflow。
 
+### 可选：动态日期合成演示
+
+默认仍使用固定测试时钟。若希望“明天下午洗牙”随实际日期变化，在启动前设置 `DYNAMIC_DEMO=true`：业务时钟使用上海系统时间，Clinic Core 按查询按日稳定追加未来 31 天内的虚构号源，并保留既有预约与号源状态。确认有效期会随实际时间流逝。
+
+此模式仅支持非生产 SQLite **单实例、单写入者**：内嵌模式只运行一个 `patient-ops-agent`，不要同时运行独立 Clinic Core 或其他进程访问同一 Clinic Core 数据库；独立 `clinic_main` 也可使用该开关，但必须独占数据库。Mock 使用整份文档覆盖保存，数据库事务不是跨实例并发保护，程序不会检测其他非协作写入者；PostgreSQL、多副本及生产环境不支持此模式。旧数据不重置，实际可约量可能因历史占用减少。
+
 ### 5 分钟 Happy Path
 
 1. 打开 <http://localhost:5173>，选择"演示患者"，输入密码 `123456` 进入。
@@ -149,7 +115,7 @@ npm run dev
 
 ### 演示数据说明
 
-种子数据为纯虚构数据（[`data/synthetic/fixtures.yaml`](data/synthetic/fixtures.yaml)），业务时钟固定为 **2026-08-14 上午**（`DEMO_BUSINESS_CLOCK`），因此"明天下午"等相对时间表达始终可复现：
+种子数据为纯虚构数据（[`data/synthetic/fixtures.yaml`](data/synthetic/fixtures.yaml)）；默认 SQLite + fake 模式的业务时钟固定为 **2026-08-14 上午**（`DEMO_BUSINESS_CLOCK`），因此"明天下午"等相对时间表达始终可复现。显式启用 `DYNAMIC_DEMO` 后改用上海系统时钟及滚动号源：
 
 - 1 家诊所：合成徐汇门诊（C001）
 - 4 个服务项目：洗牙（60 分钟）、口腔检查（30 分钟）、补牙（45 分钟）、拔牙（45 分钟）
@@ -175,9 +141,11 @@ npm run dev
 | `LLM_PROVIDER` | `fake` | 接入真实模型时改为 `deepseek` |
 | `DEEPSEEK_API_KEY` / `DEEPSEEK_MODEL` | 空 | `LLM_PROVIDER=deepseek` 时必填 |
 | `ENABLE_DEMO_SCENARIOS` | `false`（`.env.example` 为本地演示开启） | 暴露可视化 one-shot 故障场景；生产环境必须关闭 |
-| `AGENT_DATABASE_URL` 等三个数据库 URL | `./var/patient_ops/` 下的 SQLite 文件 | 切到 PostgreSQL 时由 Docker Compose 自动覆盖 |
+| `AGENT_DATABASE_URL` 等三个数据库 URL | `./var/patient_ops/` 下的 SQLite 文件 | 切到 Docker PostgreSQL 时由 Compose 自动覆盖；切到 Supabase 时改为 Supabase 连接串并执行一次初始化 |
+| `SUPABASE_ADMIN_DATABASE_URL` | 空 | 仅执行 `patient-ops-supabase-setup` 初始化 Supabase schema 与角色时必填 |
 | `POSTGRES_PASSWORD` 等四个密码 | 占位值 | 仅运行 `docker compose` 前必须设置 |
-| `DEMO_BUSINESS_CLOCK` | `2026-08-14T09:00:00+08:00` | 本地演示固定业务时钟；DeepSeek / PostgreSQL Profile 使用系统时钟 |
+| `DEMO_BUSINESS_CLOCK` | `2026-08-14T09:00:00+08:00` | SQLite + fake 默认固定业务时钟；DeepSeek / PostgreSQL Profile 使用系统时钟 |
+| `DYNAMIC_DEMO` | `false` | 显式启用上海系统时钟及滚动合成号源；仅非生产 SQLite 单实例 |
 | `ACTOR_TOKEN_SIGNING_SECRET` | 开发占位值 | 本地替换即可，**不要提交真实值** |
 
 完整配置说明见 [docs/architecture.md §19](docs/architecture.md)。
@@ -190,6 +158,74 @@ docker compose up --build
 ```
 
 Compose 覆盖三个数据库 URL，切换到 PostgreSQL；SQLite 与 PostgreSQL 不应混用。打开 <http://localhost:5173>。
+
+### Supabase 模式（托管 PostgreSQL）
+
+不想本地维护数据库时，可直接把三个逻辑库接入 Supabase 的托管 PostgreSQL。
+
+1. 在 Supabase 创建项目（Free 计划即可），打开 **Connect**，复制 **Session pooler** 连接串（端口 `5432`）。
+2. 按 `.env.example` 中的注释替换 `.env` 里的三个数据库 URL，并设置 `SUPABASE_ADMIN_DATABASE_URL`（Supabase `postgres` 角色连接串）。三个业务 URL 的用户名必须分别是 `agent_app`、`patient_ops_app`、`clinic_core_app`；通过 pooler 连接时写作 `<role>.<project-ref>`。密码中的特殊字符需 URL 编码。
+3. 执行一次初始化（幂等，可重复执行以同步角色密码）：
+
+```bash
+python3 -m pip install '.[dev,postgres]'
+patient-ops-supabase-setup
+```
+
+该命令复用 `infra/postgres/` 下的 Migration，创建三个最小权限角色、三个 schema 与全部表结构。
+
+4. Supabase 走的是 PostgreSQL Profile，本地需要让四个进程使用同一份 `.env` 启动：
+
+```bash
+uvicorn patient_ops_agent.mocks.patient_main:app --port 8001
+uvicorn patient_ops_agent.mocks.clinic_main:app --port 8002
+patient-ops-agent
+patient-ops-worker
+```
+
+打开 <http://localhost:5173>。`patient-ops-agent` 默认通过 `http://localhost:8001`、`http://localhost:8002` 访问两个 Mock 服务。
+
+说明：
+
+- 连接串支持 `postgresql://` 与 `postgres://`；驱动会自动切换为 `postgresql+psycopg://`，Supabase 主机未声明 `sslmode` 时自动补 `sslmode=require`。
+- 如使用 **Transaction pooler（端口 6543）**，代码会自动关闭服务端 prepared statements，避免 PgBouncer 兼容问题；推荐优先使用 Session pooler（5432）。
+- 仅 IPv4 网络下请使用 Session pooler；免费计划的直连地址 `db.<ref>.supabase.co` 只支持 IPv6。
+- Supabase Free 计划闲置 1 周会暂停项目，演示前需在控制台恢复；本地 SQLite 中的历史演示数据不会自动迁移，Mock 数据会按 fixtures 重新初始化。
+
+### 飞书多维表格集成演示
+
+可选适配器将合成预约结果写入飞书 Base。先在本机安装并以用户身份登录 `lark-cli`，然后在 `.env` 中设置 `LARK_SYNTHETIC_SYNC_ENABLED=true`、`LARK_BASE_TOKEN` 和 `LARK_TABLE_ID`，重启本地 API 或独立 Worker。适配器默认关闭，`APP_ENV=production` 禁止启用。仅可在隔离的虚构数据环境中使用。
+
+适配器仅发送事件编号、操作编号、预约编号、任务类型、状态和时间，不发送患者标识。它会先按事件编号查询，再创建记录。飞书表没有事件编号唯一约束，搜索延迟或进程在提交后崩溃时可能产生重复记录。创建结果不明确时会转人工核对，不能将查询后创建视为严格幂等。远程真实数据、多个租户和生产环境均未验证。
+
+当前仅同步预约运营回写，人工任务和异常记录尚未同步至飞书。Supabase 模式使用独立 Worker，它会在核心写入超过 `RECOVERY_DELAY_SECONDS` 后按原操作号对账；新版本之前创建且缺少执行开始时间的历史运行不会被自动扫描恢复，需要人工核查。
+
+### 运行指标
+
+管理员可在运行诊断页查看 Outbox 积压、失败数、最早待处理时间、语义理解及核心写工具调用指标。页面显示快照时间，可手动刷新运行数据并核对故障恢复情况。失败事件和等待超过 5 分钟的事件会在页面显示提醒。`GET /api/v1/admin/health-metrics` 只允许管理员读取。当前指标为按需聚合的快照，5 分钟是演示阈值，尚无持久化指标服务、主动告警通知和分布式 Trace。模型成本以进程内累计 token 数呈现（`llm.prompt_tokens` / `completion_tokens` / `total_tokens`），进程重启后归零，尚未折算为金额，也没有按患者或按渠道的成本归因。
+
+### 公网运行保护
+
+把 Agent 挂到公网并接真实模型后，两个端点需要护栏，否则演示环境本身会成为成本和滥用入口：
+
+| 保护 | 作用对象 | 默认 | 说明 |
+|---|---|---|---|
+| 登录限流 | `POST /api/v1/auth/login`，按来源 IP | 10 次/分钟 | 演示密码在本文公开，属于暴力破解面 |
+| 消息限流 | `POST /api/v1/conversations/{id}/messages`，按 actor | 30 条/分钟 | 每条消息触发一次计费模型调用 |
+| 模型降级 | DeepSeek 调用 | 开启 | 失败、超时、Schema 校验失败或熔断打开时改用确定性规则 Provider |
+| 熔断 | LLM 电路 `llm_understanding` | 3 次失败 / 60 秒恢复 | 复用集成层的 `CircuitBreaker`，熔断打开时不再为已知失败的调用付费 |
+
+限流超限返回 `429` + `Retry-After`，并沿用项目统一错误信封（`code: RATE_LIMITED`、`retryable: true`、`outcome: NOT_EXECUTED`）。幂等重放（相同 `X-Request-ID`）由命令结果缓存返回，不消耗模型额度，因此重试不会被限流惩罚。
+
+限流键取 `X-Forwarded-For` 的**最右侧**条目：客户端可以伪造该头部的前缀，而 nginx 以 `$proxy_add_x_forwarded_for` 把真实 peer 追加在最后，因此在只有一个可信代理时最右侧条目不可伪造。
+
+限流窗口使用 `time.monotonic` 而非业务时钟。本地合成演示跑在 `FixedClock` 上，时间恒定；若用业务时钟分窗，窗口永不滚动，演示在跑满一个窗口后会被永久锁死。
+
+降级不改变权限模型：兜底结果同样只是**候选理解**，仍要经过 Policy、Confirmation、幂等 Tool Executor 与结果核验。降级会被记录，不会伪装成模型回答——Trace 的 `model` 字段显示 `rule-based-fallback`，同时输出一条结构化 warning 日志，并计入 `llm.fallback_used`。
+
+> 引入降级的原因：`AgentWorkflow` 把理解异常直接转成人工接管（`UNDERSTANDING_FAILED`）。接真实模型后，一次网络抖动就会把患者推出自动化流程并给客服产生工单，这两件事本不该耦合。
+
+已知边界：限流计数是**单副本进程内**的，多副本部署需要共享计数存储（Redis 或数据库计数器），当前不引入。
 
 ### 直接 API 调试
 
@@ -215,6 +251,8 @@ curl -sS -X POST http://localhost:8000/api/v1/conversations \
 | 8000 / 5173 端口被占用 | 先停止占用进程；后端端口由 `patient_ops_agent.main:run` 固定为 8000，前端可用 `npm run dev -- --port <端口>` 更换 |
 | 想重置演示数据（号源被约完、想重跑场景） | 停止后端，删除 `./var/patient_ops/` 目录后重启，种子数据会重新加载 |
 | 从 SQLite 切到 PostgreSQL（或反向） | 两种模式不应混用：切换前删除 `./var/patient_ops/` 下的 SQLite 文件；PostgreSQL 模式用 `docker compose down -v` 清理数据卷 |
+| Supabase 连接失败 | 确认三个 URL 都指向同一个 Supabase 项目、用户名使用 `agent_app` / `patient_ops_app` / `clinic_core_app`（或 `<role>.<project-ref>`）、密码已 URL 编码；确认已执行 `patient-ops-supabase-setup`，并检查 Free 项目是否因闲置被暂停 |
+| Supabase 报 `prepared statement` 或连接池错误 | 改用 Session pooler（端口 5432）连接串；如必须用 Transaction pooler（6543），代码会自动禁用 prepared statements |
 | `pip install` 失败 | 确认 Python ≥ 3.9；中国大陆网络可临时使用可信镜像源（如 `pip install -i https://pypi.tuna.tsinghua.edu.cn/simple '.[dev]'`） |
 | `docker compose` 启动失败 | 检查 `.env` 中四个 `*_PASSWORD` 是否已从占位值改为实际值 |
 
@@ -348,7 +386,7 @@ execution_owner = AGENT
 
 ### Measure — 怎么判断 Agent 是否成功？
 
-见下方业务指标。核心原则：**任务完成率和重复预约数为 0 比模型准确率更重要**。
+业务结果、重复预约和安全边界需要与模型效果一起衡量。当前使用合成数据，不能据此推断真实机构收益。
 
 ---
 
@@ -359,11 +397,11 @@ execution_owner = AGENT
 | 业务规则 | 强制位置 | 验证 |
 |---|---|---|
 | 患者只能查询、取消**本人**的预约 | Policy Check（身份 + 归属校验） | AC-08 越权场景，含 Prompt Injection 变体 |
-| 创建 / 取消预约必须患者**显式确认** | Confirmation 绑定参数哈希 + 资源版本 | High-risk Confirmation Compliance = 100% |
+| 创建 / 取消预约必须患者**显式确认** | Confirmation 绑定参数哈希 + 资源版本 | 确认路径测试覆盖 |
 | 确认后修改任何参数，旧确认立即失效 | Confirmation Validation | 演示场景 4 |
 | 精确条件无号源时，仅查询**未来 7 天**替代时段 | 号源查询节点 | 演示场景 6 |
 | 预约已确认后，通知等外围失败**不回滚**核心业务 | Transactional Outbox | AC-06 |
-| 写操作超时后结果未知时，**禁止**盲目重试或二次创建 | 超时对账 + 幂等键复用 | AC-04，Duplicate Appointment Count = 0 |
+| 写操作超时后结果未知时，**禁止**盲目重试或二次创建 | 超时对账 + 幂等键复用 | AC-04，重复请求场景测试覆盖 |
 | 人工接管后 Agent 立即停止一切写入 | `execution_owner` 原子转移 + Tool Executor 前置检查 | 演示场景 3 |
 | 患者通知仅发送到患者**许可的触达渠道** | Patient Facts / Contact Consent | 集成测试覆盖 |
 | 患者只能看到本人数据；管理员视图全部**脱敏** | Actor Context + 视图层脱敏 | API Contract 测试 |
@@ -383,6 +421,8 @@ execution_owner = AGENT
 | 超时对账 | 写入成功但响应超时时，通过 Operation API 对账，不盲目重试 |
 | 副作用隔离 | Writeback 与 Notification 独立重试，外围失败不回滚已成功预约 |
 | 人工接管 | 自动恢复耗尽后创建 Manual Task 并原子转移执行权 |
+| 模型降级兜底 | 真实模型失败/超时/熔断时降级到确定性规则 Provider，不把手抖变成人工工单 |
+| 入口限流 | 登录按 IP、消息按 actor 限流，保护公开的演示密码与计费的模型调用 |
 | 可审计 | Run、Confirmation、Audit、Trace、Tool Attempt 全程持久化 |
 | 演示工作台 | Patient Chat、Operator、Admin 三种角色工作台 |
 
@@ -420,7 +460,7 @@ LLM 擅长理解自然语言，但不擅长可靠地遵守业务规则。本项�
 
 **结论**：LLM 负责"听懂人话"（结构化理解），确定性代码负责"办对事"（决策、执行、安全、审计）。把两者混为一谈是多数 Agent 项目失败的原因。
 
-工作流使用 LangGraph 显式状态机（而非自由 Agent Loop），每个节点有明确语义，中断点持久化 Checkpoint 后可暂停、可恢复、可审计：
+工作流使用 `AgentWorkflow` 和持久化 Run 状态记录业务步骤。SQLite 单进程演示在启动时对执行中或对账中的操作查询外部结果：
 
 ```mermaid
 flowchart TD
@@ -432,11 +472,11 @@ flowchart TD
     Route -->|CANCEL| ResolveAppt[resolve_target_appointment]
     Route -->|HUMAN| Handoff[handoff]
 
-    Collect -->|missing| WaitPatient[[interrupt: wait_patient]]
+    Collect -->|missing| WaitPatient[[等待患者输入]]
     Collect -->|complete| Search[search_slots]
-    Search --> Select[[interrupt: wait_selection]]
+    Search --> Select[[等待选择]]
     Select --> Prepare[prepare_confirmation]
-    Prepare --> Confirm[[interrupt: wait_confirmation]]
+    Prepare --> Confirm[[等待确认]]
     Confirm --> Validate[validate_execution]
     Validate --> Execute[execute_core_action]
     Execute -->|success| Verify[verify_core_result]
@@ -450,7 +490,7 @@ flowchart TD
 
     Verify --> Outbox[enqueue_side_effects]
     Outbox --> Complete([END])
-    Handoff --> WaitHuman[[interrupt: wait_human]]
+    Handoff --> WaitHuman[[等待人工处理]]
     WaitHuman -->|return| Reload[reload_server_facts]
     Reload --> Understand
 ```
@@ -461,10 +501,10 @@ flowchart TD
 
 | 决策 | 选择 | 原因 |
 |---|---|---|
-| 工作流运行时 | LangGraph | 显式节点、条件边、Checkpoint、中断恢复 |
+| 工作流运行时 | AgentWorkflow | 持久化 Run 状态，SQLite 单进程启动时恢复对账 |
 | API 框架 | FastAPI | Pydantic Contract、异步 HTTP、OpenAPI |
 | 本地数据库 | SQLite | 零服务依赖、单进程可启动 |
-| 部署验证数据库 | PostgreSQL | 事务、唯一约束、行级并发、Worker 竞争领取 |
+| 部署数据库 | PostgreSQL / Supabase | Outbox 租约、竞争领取和延迟对账恢复；已在隔离 Supabase schema 验证双连接竞争、进程终止后重领和模拟中断恢复 |
 | 数据隔离 | 单实例三 Schema 三角色 | 部署简单，但禁止跨系统直接读表 |
 | LLM 接入 | Provider Port + DeepSeek | Workflow 不绑定具体 SDK 或模型 |
 | Structured Output | JSON Output + Pydantic 严格校验 | JSON 合法 ≠ 满足业务 Schema |
@@ -491,7 +531,7 @@ flowchart LR
 五个逻辑组件：
 
 - **Channel Simulator**：患者对话、确认卡片、Runtime、Trace 展示
-- **Agent API**：LangGraph 工作流、Policy、Tool Executor、Audit
+- **Agent API**：业务工作流、Policy、Tool Executor、Audit
 - **Patient Ops Mock**：患者资料、Patient Facts、触达许可、结果回写
 - **Clinic Core Mock**：诊所、服务项目、号源、预约、幂等记录
 - **Operations Support**：Manual Task、Outbox Event、通知模拟
@@ -548,16 +588,26 @@ python3 -m pip install '.[dev]'
 python3 -m pytest -q
 ```
 
-当前共 **126 条自动化测试**（`pytest --collect-only` 实测），覆盖：
+自动化测试覆盖：
 
 - Unit / State / Policy / Recall Eligibility（确定性，不调真实 LLM）
 - NLU Golden Cases（30 条意图+实体）
 - 跨服务 Integration（HTTP 边界、故障注入）
 - E2E / 异常场景（SPEC AC-01 至 AC-09 + Recall 场景）
 - API Contract（OpenAPI Schema、幂等重放）
+- 限流与降级（固定窗口边界、key 隔离、`X-Forwarded-For` 伪造、429 信封、幂等重放不计费、降级归因与 token 计量）
 - 浏览器 E2E（13 条真实 API）
 
-> 注意区分两个数字：上文指标表基于评测报告口径的固定 Synthetic 测试集（见 [docs/evaluation.md](docs/evaluation.md)）；126 是当前仓库自动化测试用例总数，两者统计对象不同。
+当前 202 条测试全部通过，由 GitHub Actions 在 Python 3.9 / 3.11 上执行；同一 workflow 还跑前端 typecheck + 生产构建 + Playwright E2E，以及两个 Dockerfile 的镜像构建。
+
+```text
+Deterministic CI（进入 CI）= ruff 缺陷规则 + pytest 202 条 + web build + E2E + image build
+Real LLM Evaluation（不进入 CI）= 需要 API Key，见下文
+```
+
+Lint 门禁只锁定缺陷类规则（`E9,F63,F7,F82,F401,F541`）。风格与现代化规则（`UP`/`I`/`SIM`/`B`/`FA`）暂不入门禁：代码库早于这些规则，一次性机械改动会淹没真实评审信号。规则集在 `pyproject.toml` 显式声明，避免 ruff 版本变更默认集导致门禁漂移。
+
+> 历史合成场景与真实模型评测的口径见 [docs/evaluation.md](docs/evaluation.md)。
 
 ### Real LLM Evaluation
 
@@ -597,9 +647,10 @@ patient-ops-eval-real
 | Entity Period Accuracy | 86.7% |
 | Structured Output Valid Rate | 86.7% |
 | Fallback Rate（UNKNOWN） | 0.0% |
+| 请求或结构化输出失败率 | 13.3%（4/30） |
 | Latency P50 / P95 | 1507.5 ms / 2231.8 ms |
 
-该快照的 Bad Cases 主要集中在歧义、召回、无效输入、边界输入和部分 Prompt Injection 结构化输出，说明真实模型结果仍需针对性迭代，不能用 100% 的确定性 CI 指标替代。
+该快照的 UNKNOWN 比例不含请求和结构化输出失败。模型异常时运行流程转人工。Bad Cases 主要集中在歧义、召回、无效输入、边界输入和部分 Prompt Injection 结构化输出。
 
 > 评测结果受模型版本、网络和 Prompt 影响而波动，不外推到真实医疗生产环境。
 
@@ -635,8 +686,8 @@ npm run test:e2e
 
 | 层 | 技术 |
 |---|---|
-| 后端 | Python 3.9+、FastAPI、LangGraph、Pydantic |
-| 数据库 | SQLite（本地）/ PostgreSQL（部署验证） |
+| 后端 | Python 3.9+、FastAPI、Pydantic |
+| 数据库 | SQLite（本地）/ PostgreSQL（Docker 验证 / Supabase） |
 | LLM | DeepSeek（通过 Provider Port 接入，默认 fake） |
 | 前端 | React、TypeScript、Vite |
 | 部署 | Docker Compose（PostgreSQL Profile） |
@@ -668,12 +719,13 @@ patient-ops-agent/
 │   ├── gateways/              # HTTP Gateway（ClinicCore / PatientOps）
 │   ├── llm/                   # Provider Port + DeepSeek / RuleBased / Fake
 │   ├── mocks/                 # Clinic Core Mock + Patient Ops Mock
-│   ├── persistence/           # SQLiteStore / PostgresStore
+│   ├── persistence/           # SQLiteStore / PostgresStore（含 Supabase 接入）
 │   ├── models/                # 跨层共享 Pydantic Schema
 │   ├── clock.py               # Clock Port（Fixed / System）
 │   ├── security.py            # ActorContext + Synthetic Token
 │   ├── settings.py            # 配置
 │   ├── main.py                # 组合根
+│   ├── supabase_setup.py      # Supabase 角色 / schema / 表初始化
 │   ├── worker.py              # Outbox Worker
 │   └── token_cli.py           # Token 命令行工具
 ├── tests/                     # unit / integration / scenarios / golden / contract

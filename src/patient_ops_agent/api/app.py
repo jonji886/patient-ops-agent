@@ -12,6 +12,7 @@ from patient_ops_agent.clock import Clock
 from patient_ops_agent.demo import DemoScenario, DemoScenarioController
 from patient_ops_agent.domain.models import ManualTaskStatus
 from patient_ops_agent.domain.store import InMemoryStore
+from patient_ops_agent.ratelimit import FixedWindowRateLimiter, RateLimitExceeded, client_ip
 from patient_ops_agent.security import ActorContext, DemoAuthenticator, issue_actor_token, verify_actor_token
 from patient_ops_agent.workflow import AgentWorkflow, WorkflowError
 
@@ -96,11 +97,39 @@ def create_agent_app(
     lifespan: Optional[Any] = None,
     demo_authenticator: Optional[DemoAuthenticator] = None,
     demo_controller: Optional[DemoScenarioController] = None,
+    metrics_clock: Optional[Clock] = None,
+    rate_limiter: Optional[FixedWindowRateLimiter] = None,
+    rate_limits: Optional[dict] = None,
 ) -> FastAPI:
     app = FastAPI(title="Patient Ops Agent API", version="0.1.0", lifespan=lifespan)
     app.state.workflow = workflow
     app.state.store = store
     authenticator = demo_authenticator or DemoAuthenticator()
+    limits = {"login_per_minute": 10, "message_per_minute": 30}
+    if rate_limits:
+        limits.update(rate_limits)
+
+    @app.exception_handler(RateLimitExceeded)
+    async def rate_limit_exceeded(_: Request, exc: RateLimitExceeded):
+        decision = exc.decision
+        return JSONResponse(status_code=429, headers={"Retry-After": str(decision.retry_after_seconds)},
+                            content={"error": {"code": "RATE_LIMITED", "message": "请求过于频繁，请稍后再试。",
+                                               "retryable": True, "outcome": "NOT_EXECUTED",
+                                               "correlation_id": None, "scope": exc.scope,
+                                               "retry_after_seconds": decision.retry_after_seconds}})
+
+    def guard(scope: str, key: str) -> None:
+        """Consume one unit of a scope budget; no limiter means no guard."""
+
+        if rate_limiter is None:
+            return
+        decision = rate_limiter.check(key, int(limits.get(scope, 0)))
+        if not decision.allowed:
+            raise RateLimitExceeded(decision, scope)
+
+    def peer_key(request: Request, prefix: str) -> str:
+        host = request.client.host if request.client else None
+        return prefix + ":" + client_ip(request.headers, host)
 
     @app.exception_handler(WorkflowError)
     async def workflow_error(_: Request, exc: WorkflowError):
@@ -152,7 +181,8 @@ def create_agent_app(
         return [DemoAccountView.model_validate(account) for account in authenticator.list_demo_accounts()]
 
     @app.post("/api/v1/auth/login")
-    async def login(body: LoginRequest):
+    async def login(body: LoginRequest, request: Request):
+        guard("login_per_minute", peer_key(request, "login"))
         current = authenticator.authenticate(body.username, body.password, clock.now())
         if current is None:
             raise WorkflowError("UNAUTHENTICATED", "用户名或密码错误", 401)
@@ -182,6 +212,9 @@ def create_agent_app(
         key = f"message:{conversation_id}:{current.actor_id}:{x_request_id}"
         prior = store.get_command_result(key)
         if prior is not None: return prior
+        # An idempotent replay is served from the command-result cache above and
+        # never reaches the model, so it must not consume the LLM budget.
+        guard("message_per_minute", f"message:{current.actor_id}")
         run = await workflow.message(conversation_id, current, body.message, x_trace_id or f"TRACE-{uuid4().hex[:12]}")
         result = {"run_id": run.id, "accepted": True, "run": _run_view(run)}
         store.save_command_result(key, result)
@@ -273,18 +306,20 @@ def create_agent_app(
 
     @app.post("/api/v1/manual-tasks/{task_id}/assign")
     async def assign(task_id: str, operator_id: str = Depends(operator), x_request_id: str = Header(...)):
-        task = store.get_manual_task(task_id)
-        if not task: raise WorkflowError("INVALID_REQUEST", "manual task not found", 404)
-        if task.status is not ManualTaskStatus.OPEN: raise WorkflowError("INVALID_REQUEST", "task is not open")
-        task.status = ManualTaskStatus.ASSIGNED; task.assigned_operator_id = operator_id
-        store.save_manual_task(task); return _task_view(task, store.get_run(task.run_id))
+        task = store.claim_manual_task(task_id, operator_id)
+        if not task:
+            if not store.get_manual_task(task_id):
+                raise WorkflowError("INVALID_REQUEST", "manual task not found", 404)
+            raise WorkflowError("INVALID_REQUEST", "task is not open")
+        return _task_view(task, store.get_run(task.run_id))
 
     @app.post("/api/v1/manual-tasks/{task_id}/resolve")
     async def resolve(task_id: str, body: ResolveTaskRequest, operator_id: str = Depends(operator),
                       x_request_id: str = Header(...)):
         task = store.get_manual_task(task_id)
         if not task: raise WorkflowError("INVALID_REQUEST", "manual task not found", 404)
-        if task.assigned_operator_id not in (None, operator_id): raise WorkflowError("FORBIDDEN", "task assigned to another operator", 403)
+        if task.status is not ManualTaskStatus.ASSIGNED: raise WorkflowError("INVALID_REQUEST", "task must be assigned", 409)
+        if task.assigned_operator_id != operator_id: raise WorkflowError("FORBIDDEN", "task assigned to another operator", 403)
         task.status = ManualTaskStatus.RESOLVED; task.assigned_operator_id = operator_id
         task.resolution = body.resolution; task.completed_at = clock.now(); store.save_manual_task(task)
         return _task_view(task, store.get_run(task.run_id))
@@ -314,6 +349,56 @@ def create_agent_app(
     @app.get("/api/v1/admin/dashboard")
     async def admin_dashboard(_: ActorContext = Depends(admin)):
         return _admin_dashboard(store, clock)
+
+    @app.get("/api/v1/admin/health-metrics")
+    async def admin_health_metrics(_: ActorContext = Depends(admin)):
+        observation_clock = metrics_clock or clock
+        llm_provider = getattr(app.state, "llm_provider", None)
+        events = store.list_outbox()
+        pending = [event for event in events if event.status.value in ("PENDING", "RETRY_SCHEDULED")]
+        failed = [event for event in events if event.status.value == "FAILED_NEEDS_HUMAN"]
+        tools = store.list_tool_executions()
+        by_tool = {}
+        for item in tools:
+            bucket = by_tool.setdefault(item.tool_name, {"calls": 0, "failures": 0, "duration_ms": []})
+            bucket["calls"] += 1
+            bucket["failures"] += item.status == "FAILED"
+            if item.duration_ms is not None:
+                bucket["duration_ms"].append(item.duration_ms)
+        summary = []
+        for name, bucket in sorted(by_tool.items()):
+            values = sorted(bucket["duration_ms"])
+            summary.append({"tool": name, "calls": bucket["calls"], "failures": bucket["failures"],
+                            "p95_ms": round(values[max(0, (95 * len(values) + 99) // 100 - 1)], 1) if values else None})
+        understanding = []
+        for run in store.list_runs():
+            for trace in store.get_trace(run.id):
+                if trace.event in ('understanding_produced', 'understanding_failed'):
+                    understanding.append(trace)
+        model_latency = sorted(float(event.details['duration_ms']) for event in understanding
+                               if isinstance(event.details.get('duration_ms'), (int, float)))
+        model_metrics = {
+            'calls': len(understanding),
+            'failures': sum(event.event == 'understanding_failed' for event in understanding),
+            'p95_ms': round(model_latency[max(0, (95 * len(model_latency) + 99) // 100 - 1)], 1)
+                      if model_latency else None,
+        }
+        oldest = min((event.created_at for event in pending), default=None)
+        oldest_seconds = max(0, (observation_clock.now() - oldest).total_seconds()) if oldest else None
+        alerts = []
+        if failed:
+            alerts.append({"code": "OUTBOX_FAILED", "count": len(failed)})
+        if oldest_seconds is not None and oldest_seconds >= 300:
+            alerts.append({"code": "OUTBOX_BACKLOG_OVER_5_MINUTES", "count": len(pending)})
+        return {"generated_at": observation_clock.now().isoformat(), "pending_outbox": len(pending),
+                "failed_outbox": len(failed),
+                "oldest_pending_seconds": oldest_seconds, "alerts": alerts,
+                "outbox_attempts": sum(event.attempt_count for event in events), "tools": summary,
+                "understanding": model_metrics,
+                # Provider-side counters (degradation, token spend) exist only
+                # when a resilient provider was wired in by the composition root.
+                "llm": llm_provider.stats if hasattr(llm_provider, "stats") else None,
+                "rate_limit": rate_limiter.snapshot() if rate_limiter is not None else None}
 
     @app.get("/api/v1/admin/runs/{run_id}")
     async def admin_run(run_id: str, _: ActorContext = Depends(admin)):
@@ -383,7 +468,14 @@ def _admin_dashboard(store: InMemoryStore, clock: Clock) -> dict[str, Any]:
     create_runs = [run for run in runs if run.intent == "CREATE_APPOINTMENT"]
     terminal_statuses = {"COMPLETED", "COMPLETED_WITH_PENDING_SIDE_EFFECTS", "FAILED", "CANCELLED_BY_PATIENT"}
     terminal_create_runs = [run for run in create_runs if run.run_status.value in terminal_statuses]
-    successful_appointments = [run for run in create_runs if run.core_business_status.value == "SUCCEEDED"]
+    successful_requests = [run for run in terminal_create_runs if run.core_business_status.value == "SUCCEEDED"]
+    new_appointment_requests = [run for run in successful_requests if run.operation_id and run.appointment_id]
+    # Count a business appointment once even if multiple runs reference it.
+    unique_appointments = {}
+    for run in sorted(new_appointment_requests, key=lambda item: (item.started_at, item.id)):
+        unique_appointments.setdefault(run.appointment_id, run)
+    successful_appointments = list(unique_appointments.values())
+    existing_appointment_hits = [run for run in successful_requests if not run.operation_id and run.appointment_id]
     traces_by_run = {run.id: store.get_trace(run.id) for run in runs}
     slot_found_runs = [run for run in create_runs if any(event.event in {"slots_returned", "alternative_slots_returned"}
                        for event in traces_by_run[run.id])]
@@ -419,12 +511,13 @@ def _admin_dashboard(store: InMemoryStore, clock: Clock) -> dict[str, Any]:
     if not action_items:
         action_items.append({"kind": "SYSTEM_HEALTHY", "severity": "success", "count": 0, "run_ids": []})
 
-    completion_rate = round(len(successful_appointments) * 100 / len(terminal_create_runs), 1) if terminal_create_runs else None
+    completion_rate = round(len(successful_requests) * 100 / len(terminal_create_runs), 1) if terminal_create_runs else None
     return {
         "generated_at": clock.now().isoformat(),
         "metrics": {
             "total_runs": len(runs),
             "successful_appointments": len(successful_appointments),
+            "existing_appointment_hits": len(existing_appointment_hits),
             "appointment_completion_rate": completion_rate,
             "waiting_patient": statuses["WAITING_PATIENT"],
             "waiting_human": len(waiting_human_runs),
@@ -438,7 +531,7 @@ def _admin_dashboard(store: InMemoryStore, clock: Clock) -> dict[str, Any]:
             {"key": "CREATE_REQUESTED", "count": len(create_runs)},
             {"key": "SLOT_FOUND", "count": len(slot_found_runs)},
             {"key": "CONFIRMATION_PREPARED", "count": len(confirmation_runs)},
-            {"key": "APPOINTMENT_SUCCEEDED", "count": len(successful_appointments)},
+            {"key": "APPOINTMENT_SUCCEEDED", "count": len(new_appointment_requests)},
         ],
         "daily_trend": [{"date": date, **values} for date, values in sorted(daily.items())],
         "error_distribution": [{"key": key, "count": count} for key, count in error_counts.most_common()],

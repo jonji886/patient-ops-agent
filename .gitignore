@@ -34,6 +34,9 @@ reports/*
 !reports/README.md
 !reports/real-llm-eval-latest.md
 !reports/real-llm-eval-latest.json
+!reports/understanding-p0-before.json
+!reports/understanding-p0-after.json
+!reports/understanding-p0.md
 
 # Local runtime data
 runtime/

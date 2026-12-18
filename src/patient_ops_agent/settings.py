@@ -6,6 +6,8 @@ from typing import Literal, Optional
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from patient_ops_agent.db import is_sqlite_url, is_supabase_url, normalize_database_url
+
 
 class Settings(BaseSettings):
     """Runtime configuration.
@@ -20,9 +22,12 @@ class Settings(BaseSettings):
 
     # SQLite is the default local-development profile. Docker Compose overrides
     # all three URLs with PostgreSQL URLs for deployment-like verification.
+    # Supabase uses the same PostgreSQL profile with the project's three schemas.
     agent_database_url: str = "sqlite:///./var/patient_ops/agent_ops.db"
     patient_ops_database_url: str = "sqlite:///./var/patient_ops/patient_ops.db"
     clinic_core_database_url: str = "sqlite:///./var/patient_ops/clinic_core.db"
+    # Only needed by the one-off `patient-ops-supabase-setup` provisioning command.
+    supabase_admin_database_url: Optional[str] = None
 
     patient_ops_base_url: str = "http://localhost:8001"
     clinic_core_base_url: str = "http://localhost:8002"
@@ -33,18 +38,38 @@ class Settings(BaseSettings):
     deepseek_model: Optional[str] = None
     llm_timeout_seconds: float = 30.0
     llm_max_attempts: int = 1
+    # A paid model on a public endpoint needs a deterministic escape hatch: the
+    # workflow turns an understanding exception into a human handoff, so without
+    # a fallback every transient model error would create operator work.
+    llm_fallback_enabled: bool = True
+    llm_failure_threshold: int = 3
+    llm_recovery_timeout_seconds: float = 60.0
     demo_business_clock: Optional[datetime] = datetime.fromisoformat("2026-08-14T09:00:00+08:00")
+    dynamic_demo: bool = False
 
     confirmation_ttl_seconds: int = 300
     max_retry_attempts: int = 3
     outbox_batch_size: int = 20
     outbox_poll_interval_seconds: float = 1.0
     outbox_lease_seconds: int = 60
+    recovery_delay_seconds: int = 30
+    recovery_lease_seconds: int = 60
+    lark_synthetic_sync_enabled: bool = False
+    lark_base_token: Optional[str] = None
+    lark_table_id: Optional[str] = None
     actor_token_signing_secret: SecretStr = SecretStr("change-me-in-development-only")
 
     # Demo controls are opt-in.  Production profiles never expose the
     # scenario controller, even if an environment accidentally enables it.
     enable_demo_scenarios: bool = False
+
+    # --- Public-surface abuse and cost guard ---
+    # The demo login password is published in the README and every patient
+    # message costs one billed model call. Limits are enforced per API replica;
+    # a multi-replica deployment needs a shared counter store.
+    rate_limit_enabled: bool = True
+    rate_limit_login_per_minute: int = 10
+    rate_limit_message_per_minute: int = 30
 
     # --- Integration reliability ---
     # Gateway-level timeout (seconds) for external system HTTP calls.
@@ -81,10 +106,42 @@ class Settings(BaseSettings):
 
     @property
     def uses_sqlite(self) -> bool:
-        return self.agent_database_url.startswith("sqlite")
+        return is_sqlite_url(self.agent_database_url)
+
+    @property
+    def uses_supabase(self) -> bool:
+        return any(
+            is_supabase_url(url)
+            for url in (
+                self.agent_database_url,
+                self.patient_ops_database_url,
+                self.clinic_core_database_url,
+            )
+        )
 
     def validate_storage_configuration(self) -> None:
         urls = (self.agent_database_url, self.patient_ops_database_url, self.clinic_core_database_url)
-        sqlite_flags = [url.startswith("sqlite") for url in urls]
+        sqlite_flags = [is_sqlite_url(url) for url in urls]
         if any(sqlite_flags) and not all(sqlite_flags):
             raise ValueError("all database URLs must use the same SQLite or PostgreSQL profile")
+        if all(sqlite_flags):
+            return
+        for url in urls:
+            normalize_database_url(url)
+        supabase_flags = [is_supabase_url(url) for url in urls]
+        if any(supabase_flags) and not all(supabase_flags):
+            raise ValueError(
+                "all database URLs must point to Supabase or all use generic PostgreSQL"
+            )
+
+    def validate_dynamic_demo_configuration(self) -> None:
+        if self.dynamic_demo and (self.app_env == "production" or not self.uses_sqlite
+                                  or not is_sqlite_url(self.clinic_core_database_url)):
+            raise ValueError("DYNAMIC_DEMO requires non-production SQLite single-instance mode")
+
+    def validate_lark_configuration(self) -> None:
+        if self.lark_synthetic_sync_enabled:
+            if self.app_env == "production":
+                raise ValueError("Feishu synthetic sync is unavailable in production")
+            if not self.lark_base_token or not self.lark_table_id:
+                raise ValueError("LARK_BASE_TOKEN and LARK_TABLE_ID are required for Feishu sync")

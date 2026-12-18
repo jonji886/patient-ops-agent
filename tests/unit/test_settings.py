@@ -1,4 +1,5 @@
-from patient_ops_agent.clock import FixedClock, SystemClock, runtime_clock
+from patient_ops_agent.clock import AdvancingClock, FixedClock, SystemClock, runtime_clock
+from datetime import datetime, timedelta
 from patient_ops_agent.settings import Settings
 
 
@@ -39,3 +40,11 @@ def test_local_fake_profile_uses_the_stable_demo_business_clock():
     assert isinstance(clock, FixedClock)
     assert clock.now().isoformat() == "2026-08-14T09:00:00+08:00"
     assert isinstance(runtime_clock(False, "fake", settings.demo_business_clock), SystemClock)
+
+
+def test_demo_worker_clock_advances_without_changing_business_date(monkeypatch):
+    ticks = iter([10.0, 14.0])
+    monkeypatch.setattr("patient_ops_agent.clock.monotonic", lambda: next(ticks))
+    start = datetime.fromisoformat("2026-08-14T09:00:00+08:00")
+    clock = AdvancingClock(start)
+    assert clock.now() == start + timedelta(seconds=4)

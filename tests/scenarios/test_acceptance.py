@@ -1,4 +1,3 @@
-from datetime import timedelta
 
 import pytest
 
@@ -96,7 +95,34 @@ async def test_ac03_changed_time_invalidates_old_confirmation(sut):
     assert response.status_code == 202
     confirmation = sut.store.get_confirmation(old_confirmation_id)
     assert confirmation.status is ConfirmationStatus.INVALIDATED
-    assert response.json()["run"]["confirmation_id"] is None
+    changed = response.json()["run"]
+    assert changed["confirmation_id"] is None
+    assert changed["service_item_name"] == "洗牙"
+    assert [slot["id"] for slot in changed["candidate_slots"]] == ["S1003"]
+
+    # A replay with the latest state version must not authorize the old parameters.
+    replay = await sut.client.post(
+        f"/api/v1/runs/{run['run_id']}/confirmations",
+        json={"confirmation_id": old_confirmation_id},
+        headers=sut.headers("confirm-stale-parameters", changed["state_version"]),
+    )
+    assert replay.status_code == 409
+    assert replay.json()["error"]["code"] == "INVALID_REQUEST"
+    assert replay.json()["error"]["message"] == "confirmation is not bound to this run"
+    assert not [item for item in sut.store.tool_executions if item.tool_name == "create_appointment"]
+    assert not [item for item in sut.clinic_data.appointments.values() if item["patient_id"] == "P1001"]
+
+    slot = changed["candidate_slots"][0]
+    selected = await sut.client.post(
+        f"/api/v1/runs/{run['run_id']}/slot-selection",
+        json={"slot_id": slot["id"], "slot_version": slot["version"]},
+        headers=sut.headers("select-changed-time", changed["state_version"]),
+    )
+    assert selected.status_code == 200
+    new_confirmation = selected.json()
+    assert new_confirmation["confirmation_id"] != old_confirmation_id
+    assert (await sut.confirm(new_confirmation, "confirm-changed-time")).json()["core_business_status"] == "SUCCEEDED"
+    assert [item["slot_id"] for item in sut.clinic_data.appointments.values() if item["patient_id"] == "P1001"] == ["S1003"]
 
 
 @pytest.mark.asyncio

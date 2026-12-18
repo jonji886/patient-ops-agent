@@ -1,4 +1,39 @@
 import { expect, test } from "@playwright/test";
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+let server: ChildProcess | undefined;
+let databaseDir: string | undefined;
+
+test.beforeEach(async () => {
+  databaseDir = await mkdtemp(path.join(tmpdir(), "patient-ops-e2e-"));
+  server = spawn("python3", ["-m", "uvicorn", "patient_ops_agent.main:app", "--host", "127.0.0.1", "--port", "18000"], {
+    cwd: path.resolve(process.cwd(), ".."),
+    env: { ...process.env, PYTHONPATH: "src", APP_ENV: "test", LLM_PROVIDER: "fake",
+      LARK_SYNTHETIC_SYNC_ENABLED: "false", ENABLE_DEMO_SCENARIOS: "true",
+      AGENT_DATABASE_URL: `sqlite:///${databaseDir}/agent.db`,
+      PATIENT_OPS_DATABASE_URL: `sqlite:///${databaseDir}/patient.db`,
+      CLINIC_CORE_DATABASE_URL: `sqlite:///${databaseDir}/clinic.db` },
+    stdio: "ignore",
+  });
+  await expect.poll(async () => {
+    if (server?.exitCode !== null) throw new Error("E2E server exited during startup");
+    try { return (await fetch("http://127.0.0.1:18000/health")).ok; } catch { return false; }
+  }, { timeout: 20_000 }).toBe(true);
+});
+
+test.afterEach(async () => {
+  if (server && server.exitCode === null) {
+    const stopped = new Promise<void>((resolve) => server!.once("exit", () => resolve()));
+    server.kill("SIGTERM");
+    await stopped;
+  }
+  server = undefined;
+  if (databaseDir) await rm(databaseDir, { recursive: true, force: true });
+  databaseDir = undefined;
+});
 
 async function signIn(page: import("@playwright/test").Page) {
   await page.goto("/");
@@ -14,6 +49,22 @@ async function signInAs(page: import("@playwright/test").Page, role: "operator" 
   await page.getByLabel("密码").fill("123456");
   await page.getByRole("button", { name: "进入工作台" }).click();
 }
+
+test("演示登录页提示使用虚构数据并禁止输入敏感信息", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByText("本系统仅供演示，不连接真实医疗系统，不提供医疗建议。请勿输入真实患者信息、个人隐私或其他敏感数据。")).toBeVisible();
+});
+
+test("故障注入演示面板默认收起，展开后可启用场景", async ({ page }) => {
+  await signIn(page);
+  const panel = page.locator("details.demo-scenario-details");
+  await expect(panel.locator("summary")).toBeVisible();
+  await expect(page.getByRole("button", { name: /预约成功但响应超时/ })).not.toBeVisible();
+  await panel.locator("summary").click();
+  await expect(page.getByRole("button", { name: /预约成功但响应超时/ })).toBeVisible();
+  await page.getByRole("button", { name: /预约成功但响应超时.*启用/ }).click();
+  await expect(panel.locator("summary")).toContainText("演示控制");
+});
 
 test("右上角账号菜单重新认证后可切换到人工客服", async ({ page }) => {
   await signIn(page);
@@ -66,6 +117,21 @@ test("患者可以通过真实 API 完成预约选择、确认与运行状态查
   const screenshot = testInfo.outputPath("patient-workspace.png");
   await page.screenshot({ path: screenshot, fullPage: true });
   await testInfo.attach("patient-workspace", { path: screenshot, contentType: "image/png" });
+});
+
+test("患者可在确认前修改时间并重新选择", async ({ page }) => {
+  await signIn(page);
+  await page.getByLabel("输入预约需求").fill("我想预约明天下午洗牙");
+  await page.getByRole("button", { name: "发送" }).click();
+  await page.locator(".option-row").first().click();
+  const confirmation = page.getByRole("region", { name: "请确认以下预约信息" });
+  await expect(confirmation).toContainText("张医生");
+  await expect(confirmation).not.toContainText("SV-CLEANING");
+  await page.getByLabel("输入预约需求").fill("改成后天上午");
+  await page.getByRole("button", { name: "发送" }).click();
+  await expect(page.getByRole("heading", { name: "请确认以下预约信息" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "请选择预约时段" })).toBeVisible();
+  await expect(page.locator(".option-row").first()).toContainText("李医生");
 });
 
 test("患者可通过服务项目、可约日期和时段完成引导式预约", async ({ page }) => {
@@ -239,6 +305,7 @@ test("管理员使用真实只读 API 查看运营总览与运行诊断", async 
   await page.screenshot({ path: overview, fullPage: true });
   await testInfo.attach("admin-overview", { path: overview, contentType: "image/png" });
   await page.getByRole("button", { name: "运行诊断", exact: true }).click();
+  await expect(page.getByRole("region", { name: "运行指标" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "运行记录" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "运行时间线" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "最近运行事件" })).toBeVisible();

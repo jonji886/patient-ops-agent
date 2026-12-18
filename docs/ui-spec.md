@@ -225,7 +225,7 @@ flowchart LR
 3. 服务项目、日期和时段均采用对话内步骤卡，并由 `BookingProgress` 标明当前步骤；这不是脱离会话的多页表单。Composer 始终保留为变更偏好和自由表达的入口。
 4. 选择日期后，服务端返回 `action_required = SLOT_SELECTION`，在 Agent 消息后渲染 `SlotOptionList`，而非让患者从文本中复制时间。每项必须显示实际日期、时间、诊所、服务和医生。
 5. 精确条件没有号源时，Agent 文案必须指出原日期/时段。服务端可在 `RunView.suggested_replies` 提供“查看未来 7 天可约时段”等受控建议，前端将其置于 Composer 下方；点击仅填入“有哪些日期可约”并聚焦，患者仍须主动发送。前端不得从文案自行推测建议、日期或号源。患者明确追问后，服务端返回替代候选并清空旧建议。
-6. 选择候选后，以服务器生成的 `ConfirmationCard` 替换选择区。卡片明确说明确认后会提交预约；按钮为“确认预约”。
+6. 选择候选后，以服务器生成的 `ConfirmationCard` 替换选择区。卡片展示服务端提供的门诊、服务和医生名称，按钮为“确认预约”。患者可继续输入修改需求，条件变化后旧时段和确认失效，重新选择后才能确认。
 7. 确认命令被接受后，按钮进入不可重复的“正在提交”状态；主区域显示“正在核验预约结果”，直到 `RunView` 的核心业务状态已确定。
 8. 只有 `core_business_status = SUCCEEDED` 才展示成功结果；随后以独立状态展示运营回写和患者通知。
 
@@ -416,7 +416,7 @@ FastAPI 不再持有内嵌 HTML 或 UI 状态，仅提供 API、鉴权和业务�
 - [x] `WAITING_HUMAN / OPERATOR` 清楚显示执行权已转移，并阻断 Agent 自动写操作。
 - [x] `RECONCILING` 不宣称业务成功或失败；显示对账过程且不重复创建业务 Operation。
 - [x] `COMPLETED_WITH_PENDING_SIDE_EFFECTS` 分开表达核心预约成功和外围副作用重试。
-- [x] 在显式启用 Demo Controller 时，患者端提供 one-shot Demo Scenario 开关，并将故障路径和真实 Run Trace 一起展示；默认 profile 不暴露故障开关。
+- [x] 在显式启用 Demo Controller 时，患者端提供 one-shot Demo Scenario 开关，并将故障路径和真实 Run Trace 一起展示；默认 profile 不暴露故障开关。Demo Scenario 面板位于默认收起的“演示控制”层内（2026-12-18 修订），患者一级流程不被工程术语抢占。
 - [ ] Loading、Empty、Waiting Patient、Retrying、Reconciling、Waiting Human、Partial Success、Failed、Forbidden、State Conflict 都有指定 UI 行为。
 - [ ] Runtime 与 Trace 中的 Patient ID、Run ID、Operation ID 均为次级、按需披露的信息；Patient ID 脱敏。
 - [ ] 界面满足本文件第 12 节的基本可访问性要求。

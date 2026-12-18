@@ -16,6 +16,7 @@ import {
   selectServiceItem,
   selectSlot,
   sendMessage,
+  uuid,
 } from "./api";
 import { AdminWorkspace, OperatorWorkspace } from "./RoleWorkspaces";
 import type { ActorRole, Appointment, AvailableDate, DemoAccount, DemoScenarioId, DemoScenarioStatus, Run, ServiceOption, Slot, SuggestedReply, TraceEvent } from "./types";
@@ -158,6 +159,7 @@ function LoginScreen({ accounts, loadingAccounts, loadError, onAuthenticate }: {
         <p className="eyebrow">PATIENT OPS AGENT</p>
         <h1 id="login-title">患者预约交付工作台</h1>
         <p className="login-copy">使用虚构演示账号进入模拟渠道。系统不会展示或持久化你的访问凭据。</p>
+        <Notice>本系统仅供演示，不连接真实医疗系统，不提供医疗建议。请勿输入真实患者信息、个人隐私或其他敏感数据。</Notice>
         <form onSubmit={submit} className="login-form">
           <label>
             演示身份
@@ -277,7 +279,7 @@ function SlotOptions({ run, onSelect, busy }: { run: Run; onSelect: (slot: Slot)
           >
             <span>
               <strong>{formatDateTime(slot.start_at)}</strong>
-              <span className="option-meta">诊所 {slot.clinic_id} · 服务项目 {slot.service_item_id} · 医生 {slot.doctor_id}</span>
+              <span className="option-meta">{slot.clinic_name ?? "门诊信息待确认"} · {slot.service_item_name ?? run.service_item_name ?? "服务信息待确认"} · {slot.doctor_name ?? "医生信息待确认"}</span>
             </span>
             <span aria-hidden="true">选择</span>
           </button>
@@ -384,12 +386,12 @@ function ConfirmationCard({ run, onConfirm, busy }: { run: Run; onConfirm: () =>
         <StatusBadge value="PENDING" />
       </div>
       <dl className="summary-grid">
-        <div><dt>诊所</dt><dd>{slot?.clinic_id ?? appointment?.clinic_name ?? appointment?.clinic_id ?? "以当前预约为准"}</dd></div>
-        <div><dt>服务项目</dt><dd>{slot?.service_item_id ?? appointment?.service_item_name ?? appointment?.service_item_id ?? "以当前预约为准"}</dd></div>
-        <div><dt>医生</dt><dd>{slot?.doctor_id ?? appointment?.doctor_name ?? appointment?.doctor_id ?? "以当前预约为准"}</dd></div>
+        <div><dt>诊所</dt><dd>{slot?.clinic_name ?? appointment?.clinic_name ?? "门诊信息待确认"}</dd></div>
+        <div><dt>服务项目</dt><dd>{slot?.service_item_name ?? appointment?.service_item_name ?? run.service_item_name ?? "服务信息待确认"}</dd></div>
+        <div><dt>医生</dt><dd>{slot?.doctor_name ?? appointment?.doctor_name ?? "医生信息待确认"}</dd></div>
         <div><dt>日期与时间</dt><dd>{formatDateTime(slot?.start_at ?? appointment?.start_at)}</dd></div>
       </dl>
-      <Notice>确认后，系统会重新校验身份、资源版本、执行权和确认有效性，再提交本次操作。</Notice>
+      <Notice>请核对预约信息。您也可以在下方输入框修改需求。</Notice>
       <div className="card-actions">
         <button type="button" className="button button--primary" onClick={onConfirm} disabled={busy || run.execution_owner !== "AGENT"}>
           {busy ? "正在校验并提交…" : `确认${action}`}
@@ -557,7 +559,7 @@ export function App() {
     if (feed) feed.scrollTop = feed.scrollHeight;
   }, [messages.length, run?.run_id, run?.state_version, trace.length]);
 
-  const composerDisabled = busy || run?.action_required === "SLOT_SELECTION" || run?.action_required === "CONFIRMATION";
+  const composerDisabled = busy;
   const canShowSuggestedReplies = !handoff && !composerDisabled && run?.action_required !== "APPOINTMENT_SELECTION";
   const canCancel = Boolean(run && ["ACTIVE", "WAITING_PATIENT"].includes(run.run_status) && run.core_business_status === "NOT_STARTED" && !handoff);
 
@@ -573,7 +575,7 @@ export function App() {
       // 轮询同一未变化的 Run 时 state_version 不变，仍然保持不重复追加。
       const replyKey = `${next.run_id}:${author}:${next.state_version}`;
       if (lastRenderedReplyKeyRef.current !== replyKey) {
-        setMessages((current) => [...current, { id: crypto.randomUUID(), author, text: next.current_reply! }]);
+        setMessages((current) => [...current, { id: uuid(), author, text: next.current_reply! }]);
         lastRenderedReplyKeyRef.current = replyKey;
       }
     }
@@ -598,7 +600,7 @@ export function App() {
 
   async function submitPatientMessage(text: string) {
     if (!token || !conversationId) return;
-    setMessages((current) => [...current, { id: crypto.randomUUID(), author: "patient", text }]);
+    setMessages((current) => [...current, { id: uuid(), author: "patient", text }]);
     await execute(() => sendMessage(token, conversationId, text));
   }
 
@@ -631,7 +633,7 @@ export function App() {
   async function authenticate(username: string, password: string) {
     const account = await login(username, password);
     const conversation = account.actor_role === "PATIENT" ? await createConversation(account.access_token) : undefined;
-    setRun(null); setTrace([]); setDemoScenario(null); setMessage(""); setMessages(account.actor_role === "PATIENT" ? [{ id: crypto.randomUUID(), author: "agent", text: "你好，我可以协助你创建、查询或取消本人的预约。" }] : []);
+    setRun(null); setTrace([]); setDemoScenario(null); setMessage(""); setMessages(account.actor_role === "PATIENT" ? [{ id: uuid(), author: "agent", text: "你好，我可以协助你创建、查询或取消本人的预约。" }] : []);
     lastRenderedReplyKeyRef.current = null;
     setError(null); setBusy(false); setCancelDialogOpen(false); setNavCollapsed(false);
     setToken(account.access_token); setDisplayName(account.display_name); setActorRole(account.actor_role); setConversationId(conversation?.conversation_id ?? null);
@@ -683,7 +685,12 @@ export function App() {
           {error && <Notice kind="error">{error}</Notice>}
           <div ref={conversationFeedRef} className="conversation-feed" aria-live="polite">
             <div className="conversation-content">
-              {demoScenario && <DemoScenarioPanel status={demoScenario} busy={busy} onActivate={(scenario) => { void triggerDemoScenario(scenario); }} />}
+              {demoScenario && (
+                <details className="demo-scenario-details">
+                  <summary>演示控制 · 故障注入与异常恢复场景（供面试演示；默认收起）</summary>
+                  <DemoScenarioPanel status={demoScenario} busy={busy} onActivate={(scenario) => { void triggerDemoScenario(scenario); }} />
+                </details>
+              )}
               {messages.map((item) => <article key={item.id} className={`message message--${item.author}`}><span className="message__author">{item.author === "patient" ? "患者" : item.author === "operator" ? "人工客服" : "Agent"}</span><p>{item.text}</p></article>)}
               {!run && !busy && <ConversationEmptyState onChoosePrompt={chooseInitialPrompt} />}
               {run && <BookingProgress run={run} />}

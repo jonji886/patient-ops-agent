@@ -12,7 +12,6 @@ Recall 资格完全由确定性代码判定，LLM 不参与。这些测试验证
 from dataclasses import dataclass
 from datetime import date
 from enum import Enum
-from typing import Optional
 
 import pytest
 

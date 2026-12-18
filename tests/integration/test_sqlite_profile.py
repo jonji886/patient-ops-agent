@@ -13,7 +13,7 @@ from patient_ops_agent.llm import RuleBasedUnderstandingProvider
 from patient_ops_agent.mocks import ClinicCoreData, PatientOpsData, create_clinic_core_app, create_patient_ops_app
 from patient_ops_agent.persistence import SQLiteStore
 from patient_ops_agent.policy import PolicyEngine
-from patient_ops_agent.security import ActorContext, issue_actor_token
+from patient_ops_agent.security import ActorContext
 from patient_ops_agent.workflow import AgentWorkflow
 
 
@@ -89,3 +89,38 @@ def test_main_builds_a_self_contained_sqlite_profile(tmp_path, monkeypatch):
         )
     assert response.status_code == 202
     assert response.json()["run"]["workflow_step"] == "WAITING_SELECTION"
+
+
+def test_restart_reconciles_committed_write(tmp_path, monkeypatch):
+    for name in ("AGENT", "PATIENT_OPS", "CLINIC_CORE"):
+        monkeypatch.setenv(f"{name}_DATABASE_URL", f"sqlite:///{tmp_path / (name + '.db')}")
+    monkeypatch.setenv("ACTOR_TOKEN_SIGNING_SECRET", "restart-test-secret")
+    monkeypatch.setenv("LLM_PROVIDER", "fake")
+    from patient_ops_agent.main import build_app
+
+    app = build_app()
+    with TestClient(app, raise_server_exceptions=False) as client:
+        token = client.post("/api/v1/auth/login", json={"username": "patient", "password": "123456"}).json()["access_token"]
+        headers = {"Authorization": f"Bearer {token}", "X-Request-ID": "restart-conversation"}
+        conversation = client.post("/api/v1/conversations", json={"channel": "web_simulator"}, headers=headers).json()
+        headers["X-Request-ID"] = "restart-message"
+        run = client.post(f"/api/v1/conversations/{conversation['conversation_id']}/messages",
+                          json={"message": "我想预约明天下午洗牙"}, headers=headers).json()["run"]
+        slot = run["candidate_slots"][0]
+        headers.update({"X-Request-ID": "restart-select", "X-State-Version": str(run["state_version"])})
+        run = client.post(f"/api/v1/runs/{run['run_id']}/slot-selection",
+                          json={"slot_id": slot["id"], "slot_version": slot["version"]}, headers=headers).json()
+        headers.update({"X-Request-ID": "restart-confirm", "X-State-Version": str(run["state_version"])})
+        def fail_before_outbox(*_args):
+            raise RuntimeError("simulated process interruption")
+        monkeypatch.setattr(app.state.store, "save_run_with_outbox", fail_before_outbox)
+        response = client.post(f"/api/v1/runs/{run['run_id']}/confirmations",
+                               json={"confirmation_id": run["confirmation_id"]}, headers=headers)
+        assert response.status_code == 500
+
+    restarted = build_app()
+    with TestClient(restarted) as client:
+        recovered = client.get(f"/api/v1/runs/{run['run_id']}", headers=headers).json()
+        assert recovered["core_business_status"] == "SUCCEEDED"
+        assert recovered["appointment_id"]
+        assert len(restarted.state.store.list_outbox(run["run_id"])) == 2

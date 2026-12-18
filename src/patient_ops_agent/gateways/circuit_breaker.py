@@ -16,6 +16,7 @@ framework is introduced.
 """
 
 import time
+from threading import RLock
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Dict, Optional
@@ -47,6 +48,7 @@ class _CircuitEntry:
     failure_count: int = 0
     last_failure_time: float = 0.0
     opened_at: float = 0.0
+    half_open_calls: int = 0
 
 
 @dataclass
@@ -82,6 +84,7 @@ class CircuitBreaker:
     default_config: CircuitBreakerConfig = field(default_factory=CircuitBreakerConfig)
     _circuits: Dict[str, _CircuitEntry] = field(default_factory=dict)
     _configs: Dict[str, CircuitBreakerConfig] = field(default_factory=dict)
+    _lock: RLock = field(default_factory=RLock, repr=False)
 
     def configure(self, name: str, config: CircuitBreakerConfig) -> None:
         self._configs[name] = config
@@ -128,20 +131,32 @@ class CircuitBreaker:
         """
         import contextlib
 
-        current = self.state(name)
-        if current is CircuitState.OPEN:
+        with self._lock:
+            current = self.state(name)
+            entry = self._entry(name)
             config = self._config(name)
-            raise CircuitOpenError(name, self._entry(name).opened_at + config.recovery_timeout_seconds)
+            if current is CircuitState.OPEN or (current is CircuitState.HALF_OPEN and entry.half_open_calls >= config.half_open_max_calls):
+                raise CircuitOpenError(name, entry.opened_at + config.recovery_timeout_seconds)
+            probe = current is CircuitState.HALF_OPEN
+            if probe:
+                entry.half_open_calls += 1
 
         @contextlib.contextmanager
         def _ctx():
             try:
                 yield
-            except Exception:
-                self.record_failure(name)
+            except BaseException:
+                with self._lock:
+                    if probe:
+                        entry.half_open_calls -= 1
+                    self.record_failure(name)
                 raise
             else:
-                self.record_success(name)
+                with self._lock:
+                    if probe:
+                        entry.half_open_calls -= 1
+                    if probe or entry.state is CircuitState.CLOSED:
+                        self.record_success(name)
 
         return _ctx()
 

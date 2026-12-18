@@ -9,7 +9,6 @@
 
 import pytest
 
-from patient_ops_agent.domain.models import ConfirmationStatus
 
 
 @pytest.mark.asyncio

@@ -3,22 +3,21 @@
 import json
 from pathlib import Path
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
+
+from patient_ops_agent.db import create_database_engine, is_sqlite_url
 
 
 class DocumentStore:
     def __init__(self, database_url: str, schema: str) -> None:
         if schema not in {"clinic_core", "patient_ops"}:
             raise ValueError("invalid schema")
-        self.is_sqlite = database_url.startswith("sqlite")
-        if self.is_sqlite and database_url.startswith("sqlite:///") and not database_url.endswith(":memory:"):
-            database_path = Path(database_url.removeprefix("sqlite:///"))
+        raw_url = (database_url or "").strip()
+        self.is_sqlite = is_sqlite_url(raw_url)
+        if self.is_sqlite and raw_url.startswith("sqlite:///") and not raw_url.endswith(":memory:"):
+            database_path = Path(raw_url.removeprefix("sqlite:///"))
             database_path.parent.mkdir(parents=True, exist_ok=True)
-        self.engine = create_engine(
-            database_url,
-            pool_pre_ping=not self.is_sqlite,
-            connect_args={"check_same_thread": False, "timeout": 10} if self.is_sqlite else {},
-        )
+        self.engine = create_database_engine(raw_url)
         self.schema = schema
         self.table = f"{schema}_runtime_state" if self.is_sqlite else f"{schema}.runtime_state"
         if self.is_sqlite:

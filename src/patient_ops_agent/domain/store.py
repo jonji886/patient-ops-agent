@@ -5,6 +5,7 @@ implements the same methods for deployed services.
 """
 
 from copy import deepcopy
+from datetime import timedelta
 from threading import RLock
 from typing import Dict, List, Optional
 
@@ -81,6 +82,12 @@ class InMemoryStore:
         with self._lock:
             self.confirmations[record.id] = deepcopy(record)
 
+    def save_execution_start(self, run: AgentRun, confirmation: ConfirmationRecord) -> AgentRun:
+        with self._lock:
+            saved = self.save_run(run, expected_version=run.state_version)
+            self.confirmations[confirmation.id] = deepcopy(confirmation)
+            return saved
+
     def add_trace(self, run_id: str, event: TraceEvent) -> None:
         with self._lock:
             self.traces.setdefault(run_id, []).append(deepcopy(event))
@@ -93,6 +100,10 @@ class InMemoryStore:
         with self._lock:
             self.tool_executions.append(deepcopy(execution))
 
+    def list_tool_executions(self) -> List[ToolExecution]:
+        with self._lock:
+            return deepcopy(self.tool_executions)
+
     def add_manual_task(self, task: ManualTask) -> None:
         with self._lock:
             self.manual_tasks[task.id] = deepcopy(task)
@@ -104,6 +115,16 @@ class InMemoryStore:
     def save_manual_task(self, task: ManualTask) -> None:
         with self._lock:
             self.manual_tasks[task.id] = deepcopy(task)
+
+    def claim_manual_task(self, task_id: str, operator_id: str) -> Optional[ManualTask]:
+        from .models import ManualTaskStatus
+        with self._lock:
+            task = self.manual_tasks.get(task_id)
+            if task is None or task.status is not ManualTaskStatus.OPEN:
+                return None
+            task.status = ManualTaskStatus.ASSIGNED
+            task.assigned_operator_id = operator_id
+            return deepcopy(task)
 
     def list_manual_tasks(self, status: Optional[str] = None) -> List[ManualTask]:
         with self._lock:
@@ -136,9 +157,32 @@ class InMemoryStore:
         with self._lock:
             self.outbox[event.id] = deepcopy(event)
 
+    def complete_outbox_attempt(self, run: AgentRun, event: OutboxEvent, task: Optional[ManualTask]) -> AgentRun:
+        with self._lock:
+            current = self.outbox.get(event.id)
+            if current is None or current.lease_owner != event.lease_owner:
+                raise StateVersionConflict(event.id)
+            saved = self.save_run(run, expected_version=run.state_version)
+            event.lease_owner = None
+            event.lease_until = None
+            self.outbox[event.id] = deepcopy(event)
+            if task:
+                self.manual_tasks[task.id] = deepcopy(task)
+            return saved
+
+    def claim_outbox(self, now, owner: str, lease_seconds: int) -> Optional[OutboxEvent]:
+        with self._lock:
+            for event in sorted(self.outbox.values(), key=lambda item: (item.next_attempt_at, item.id)):
+                if (event.status.value in ("PENDING", "RETRY_SCHEDULED") and event.next_attempt_at <= now
+                        and (event.lease_until is None or event.lease_until <= now)):
+                    event.lease_owner = owner
+                    event.lease_until = now + timedelta(seconds=lease_seconds)
+                    return deepcopy(event)
+            return None
+
     def pending_outbox(self) -> List[OutboxEvent]:
         with self._lock:
-            return deepcopy([e for e in self.outbox.values() if e.status.value != "SUCCEEDED"])
+            return deepcopy([e for e in self.outbox.values() if e.status.value in ("PENDING", "RETRY_SCHEDULED")])
 
     def list_outbox(self, run_id: Optional[str] = None) -> List[OutboxEvent]:
         with self._lock:

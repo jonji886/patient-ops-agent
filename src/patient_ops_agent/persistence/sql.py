@@ -5,12 +5,14 @@ deployment profile for real row locks and multi-process worker semantics.
 """
 
 import json
+from datetime import timedelta
 from pathlib import Path
 from typing import List, Optional, Type, TypeVar
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from patient_ops_agent.db import create_database_engine, is_sqlite_url
 from patient_ops_agent.domain.models import (
     AgentRun,
     ConfirmationRecord,
@@ -36,9 +38,10 @@ def _model(model: Type[T], value) -> T:
 
 
 def _sqlite_path(database_url: str) -> Optional[Path]:
-    if not database_url.startswith("sqlite:///") or database_url.endswith(":memory:"):
+    raw = (database_url or "").strip()
+    if not raw.startswith("sqlite:///") or raw.endswith(":memory:"):
         return None
-    return Path(database_url.removeprefix("sqlite:///"))
+    return Path(raw.removeprefix("sqlite:///"))
 
 
 class SqlStore(InMemoryStore):
@@ -48,12 +51,7 @@ class SqlStore(InMemoryStore):
         path = _sqlite_path(database_url)
         if path:
             path.parent.mkdir(parents=True, exist_ok=True)
-        is_sqlite = database_url.startswith("sqlite")
-        self.engine = create_engine(
-            database_url,
-            pool_pre_ping=not is_sqlite,
-            connect_args={"check_same_thread": False, "timeout": 10} if is_sqlite else {},
-        )
+        self.engine = create_database_engine(database_url)
         self.is_sqlite = self.engine.dialect.name == "sqlite"
         self.prefix = "" if self.is_sqlite else "agent_ops."
         if self.is_sqlite:
@@ -138,6 +136,15 @@ class SqlStore(InMemoryStore):
     def save_confirmation(self, value: ConfirmationRecord) -> None:
         self._upsert("confirmations", value.id, value)
 
+    def save_execution_start(self, run: AgentRun, confirmation: ConfirmationRecord) -> AgentRun:
+        with self.engine.begin() as conn:
+            self._update_run_in_transaction(conn, run)
+            conn.execute(
+                text(f"UPDATE {self._table('confirmations')} SET payload={self._json(':payload')} WHERE id=:id"),
+                {"id": confirmation.id, "payload": _payload(confirmation)},
+            )
+        return run.model_copy(deep=True)
+
     def add_manual_task(self, value: ManualTask) -> None:
         self._upsert("manual_tasks", value.id, value)
 
@@ -147,11 +154,70 @@ class SqlStore(InMemoryStore):
     def save_manual_task(self, value: ManualTask) -> None:
         self._upsert("manual_tasks", value.id, value)
 
+    def claim_manual_task(self, task_id: str, operator_id: str) -> Optional[ManualTask]:
+        # One conditional UPDATE arbitrates competing API processes in the database.
+        if self.is_sqlite:
+            update = "json_set(payload, '$.status', 'ASSIGNED', '$.assigned_operator_id', :operator)"
+            status = "json_extract(payload, '$.status')"
+        else:
+            update = "jsonb_set(jsonb_set(payload, '{status}', to_jsonb(CAST('ASSIGNED' AS text))), '{assigned_operator_id}', to_jsonb(CAST(:operator AS text)))"
+            status = "payload->>'status'"
+        with self.engine.begin() as conn:
+            row = conn.execute(text(
+                f"UPDATE {self._table('manual_tasks')} SET payload={update} "
+                f"WHERE id=:id AND {status}='OPEN' RETURNING payload"
+            ), {"id": task_id, "operator": operator_id}).first()
+        return _model(ManualTask, row[0]) if row else None
+
     def add_outbox(self, value: OutboxEvent) -> None:
         self._upsert("outbox_events", value.id, value)
 
     def save_outbox(self, value: OutboxEvent) -> None:
         self._upsert("outbox_events", value.id, value)
+
+    def complete_outbox_attempt(self, run: AgentRun, event: OutboxEvent, task: Optional[ManualTask]) -> AgentRun:
+        with self.engine.begin() as conn:
+            lock = " FOR UPDATE" if not self.is_sqlite else ""
+            row = conn.execute(text(f"SELECT payload FROM {self._table('outbox_events')} WHERE id=:id{lock}"),
+                               {"id": event.id}).first()
+            current = _model(OutboxEvent, row[0]) if row else None
+            if current is None or current.lease_owner != event.lease_owner:
+                raise StateVersionConflict(event.id)
+            self._update_run_in_transaction(conn, run)
+            event.lease_owner = None
+            event.lease_until = None
+            conn.execute(text(f"UPDATE {self._table('outbox_events')} SET payload={self._json(':payload')} WHERE id=:id"),
+                         {"id": event.id, "payload": _payload(event)})
+            if task:
+                conn.execute(text(f"INSERT INTO {self._table('manual_tasks')}(id,payload) VALUES (:id,{self._json(':payload')})"),
+                             {"id": task.id, "payload": _payload(task)})
+        return run.model_copy(deep=True)
+
+    def claim_outbox(self, now, owner: str, lease_seconds: int) -> Optional[OutboxEvent]:
+        with self.engine.connect() as conn:
+            if self.is_sqlite:
+                conn.exec_driver_sql("BEGIN IMMEDIATE")
+                query = (f"SELECT payload FROM {self._table('outbox_events')} "
+                         "WHERE json_extract(payload, '$.status') IN ('PENDING','RETRY_SCHEDULED') "
+                         "AND julianday(json_extract(payload, '$.next_attempt_at')) <= julianday(:now) "
+                         "AND (json_extract(payload, '$.lease_until') IS NULL OR "
+                         "julianday(json_extract(payload, '$.lease_until')) <= julianday(:now)) "
+                         "ORDER BY json_extract(payload, '$.next_attempt_at'), id LIMIT 1")
+            else:
+                query = (f"SELECT payload FROM {self._table('outbox_events')} "
+                         "WHERE payload->>'status' IN ('PENDING','RETRY_SCHEDULED') "
+                         "AND (payload->>'next_attempt_at')::timestamptz <= :now "
+                         "AND (payload->>'lease_until' IS NULL OR (payload->>'lease_until')::timestamptz <= :now) "
+                         "ORDER BY (payload->>'next_attempt_at')::timestamptz, id FOR UPDATE SKIP LOCKED LIMIT 1")
+            row = conn.execute(text(query), {"now": now.isoformat()}).first()
+            event = _model(OutboxEvent, row[0]) if row else None
+            if event:
+                event.lease_owner = owner
+                event.lease_until = now + timedelta(seconds=lease_seconds)
+                conn.execute(text(f"UPDATE {self._table('outbox_events')} SET payload={self._json(':payload')} WHERE id=:id"),
+                             {"id": event.id, "payload": _payload(event)})
+            conn.commit()
+        return event
 
     def save_run_with_outbox(self, run: AgentRun, events: List[OutboxEvent]) -> AgentRun:
         with self.engine.begin() as conn:
@@ -218,6 +284,11 @@ class SqlStore(InMemoryStore):
                  "payload": _payload(value)},
             )
 
+    def list_tool_executions(self) -> List[ToolExecution]:
+        with self.engine.connect() as conn:
+            rows = conn.execute(text(f"SELECT payload FROM {self._table('tool_executions')}")).all()
+        return [_model(ToolExecution, row[0]) for row in rows]
+
     def list_manual_tasks(self, status: Optional[str] = None) -> List[ManualTask]:
         with self.engine.connect() as conn:
             rows = conn.execute(text(f"SELECT payload FROM {self._table('manual_tasks')}")).all()
@@ -225,7 +296,7 @@ class SqlStore(InMemoryStore):
         return [value for value in values if not status or value.status.value == status]
 
     def pending_outbox(self) -> List[OutboxEvent]:
-        return [value for value in self.list_outbox() if value.status.value != "SUCCEEDED"]
+        return [value for value in self.list_outbox() if value.status.value in ("PENDING", "RETRY_SCHEDULED")]
 
     def list_outbox(self, run_id: Optional[str] = None) -> List[OutboxEvent]:
         with self.engine.connect() as conn:
@@ -321,10 +392,10 @@ class SqlStore(InMemoryStore):
 
 
 class PostgresStore(SqlStore):
-    """Explicit PostgreSQL deployment store."""
+    """Explicit PostgreSQL deployment store (Docker PostgreSQL or Supabase)."""
 
     def __init__(self, database_url: str) -> None:
-        if database_url.startswith("sqlite"):
+        if is_sqlite_url(database_url):
             raise ValueError("PostgresStore requires a PostgreSQL database URL")
         super().__init__(database_url)
 
@@ -333,6 +404,6 @@ class SQLiteStore(SqlStore):
     """Single-machine SQLite development store."""
 
     def __init__(self, database_url: str) -> None:
-        if not database_url.startswith("sqlite"):
+        if not is_sqlite_url(database_url):
             raise ValueError("SQLiteStore requires a sqlite database URL")
         super().__init__(database_url)

@@ -5,7 +5,7 @@ import pytest
 from patient_ops_agent.domain.models import (
     AgentRun, ConfirmationRecord, ConfirmationStatus, Conversation, OutboxEvent, OutboxStatus, TraceEvent,
 )
-from patient_ops_agent.domain.store import InMemoryStore, StateVersionConflict
+from patient_ops_agent.domain.store import StateVersionConflict
 
 
 def test_new_run_starts_at_state_version_zero(sut):

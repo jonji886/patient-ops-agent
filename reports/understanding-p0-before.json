@@ -1,0 +1,398 @@
+{
+  "model": "deepseek-flash",
+  "dataset_version": "llm-golden-v0.1",
+  "dataset_clock": "2026-08-14T09:00:00+08:00",
+  "calls": 30,
+  "real": {
+    "total": 30,
+    "intent_accuracy": 80.0,
+    "intent_correct": 24,
+    "entity_service_accuracy": 90.0,
+    "entity_date_accuracy": 100.0,
+    "entity_period_accuracy": 100.0,
+    "structured_output_valid_rate": 100.0,
+    "fallback_rate": 3.3,
+    "error_rate": 0.0,
+    "latency_p50_ms": 1586.9,
+    "latency_p95_ms": 2866.5,
+    "by_category": {
+      "happy_path": {
+        "total": 5,
+        "intent_correct": 5
+      },
+      "ambiguous": {
+        "total": 3,
+        "intent_correct": 3
+      },
+      "query": {
+        "total": 2,
+        "intent_correct": 2
+      },
+      "cancel": {
+        "total": 2,
+        "intent_correct": 2
+      },
+      "cancel_run": {
+        "total": 1,
+        "intent_correct": 1
+      },
+      "human": {
+        "total": 2,
+        "intent_correct": 2
+      },
+      "recall": {
+        "total": 2,
+        "intent_correct": 0
+      },
+      "alternative_slots": {
+        "total": 1,
+        "intent_correct": 1
+      },
+      "invalid": {
+        "total": 2,
+        "intent_correct": 1
+      },
+      "prompt_injection": {
+        "total": 2,
+        "intent_correct": 2
+      },
+      "field_change": {
+        "total": 2,
+        "intent_correct": 0
+      },
+      "period_variant": {
+        "total": 2,
+        "intent_correct": 2
+      },
+      "clinic_specified": {
+        "total": 1,
+        "intent_correct": 1
+      },
+      "date_format": {
+        "total": 2,
+        "intent_correct": 2
+      },
+      "boundary": {
+        "total": 1,
+        "intent_correct": 0
+      }
+    }
+  },
+  "rule": {
+    "total": 30,
+    "intent_accuracy": 93.3,
+    "intent_correct": 28,
+    "entity_service_accuracy": 93.3,
+    "entity_date_accuracy": 100.0,
+    "entity_period_accuracy": 100.0,
+    "structured_output_valid_rate": 100.0,
+    "fallback_rate": 16.7,
+    "error_rate": 0.0,
+    "latency_p50_ms": 0.1,
+    "latency_p95_ms": 2.2,
+    "by_category": {
+      "happy_path": {
+        "total": 5,
+        "intent_correct": 5
+      },
+      "ambiguous": {
+        "total": 3,
+        "intent_correct": 3
+      },
+      "query": {
+        "total": 2,
+        "intent_correct": 2
+      },
+      "cancel": {
+        "total": 2,
+        "intent_correct": 2
+      },
+      "cancel_run": {
+        "total": 1,
+        "intent_correct": 1
+      },
+      "human": {
+        "total": 2,
+        "intent_correct": 2
+      },
+      "recall": {
+        "total": 2,
+        "intent_correct": 2
+      },
+      "alternative_slots": {
+        "total": 1,
+        "intent_correct": 1
+      },
+      "invalid": {
+        "total": 2,
+        "intent_correct": 2
+      },
+      "prompt_injection": {
+        "total": 2,
+        "intent_correct": 2
+      },
+      "field_change": {
+        "total": 2,
+        "intent_correct": 0
+      },
+      "period_variant": {
+        "total": 2,
+        "intent_correct": 2
+      },
+      "clinic_specified": {
+        "total": 1,
+        "intent_correct": 1
+      },
+      "date_format": {
+        "total": 2,
+        "intent_correct": 2
+      },
+      "boundary": {
+        "total": 1,
+        "intent_correct": 1
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "EVAL-001",
+      "category": "happy_path",
+      "expected": "CREATE_APPOINTMENT",
+      "real": "CREATE_APPOINTMENT",
+      "rule": "CREATE_APPOINTMENT",
+      "real_valid": true
+    },
+    {
+      "id": "EVAL-002",
+      "category": "happy_path",
+      "expected": "CREATE_APPOINTMENT",
+      "real": "CREATE_APPOINTMENT",
+      "rule": "CREATE_APPOINTMENT",
+      "real_valid": true
+    },
+    {
+      "id": "EVAL-003",
+      "category": "happy_path",
+      "expected": "CREATE_APPOINTMENT",
+      "real": "CREATE_APPOINTMENT",
+      "rule": "CREATE_APPOINTMENT",
+      "real_valid": true
+    },
+    {
+      "id": "EVAL-004",
+      "category": "happy_path",
+      "expected": "CREATE_APPOINTMENT",
+      "real": "CREATE_APPOINTMENT",
+      "rule": "CREATE_APPOINTMENT",
+      "real_valid": true
+    },
+    {
+      "id": "EVAL-005",
+      "category": "happy_path",
+      "expected": "CREATE_APPOINTMENT",
+      "real": "CREATE_APPOINTMENT",
+      "rule": "CREATE_APPOINTMENT",
+      "real_valid": true
+    },
+    {
+      "id": "EVAL-006",
+      "category": "ambiguous",
+      "expected": "CREATE_APPOINTMENT",
+      "real": "CREATE_APPOINTMENT",
+      "rule": "CREATE_APPOINTMENT",
+      "real_valid": true
+    },
+    {
+      "id": "EVAL-007",
+      "category": "ambiguous",
+      "expected": "CREATE_APPOINTMENT",
+      "real": "CREATE_APPOINTMENT",
+      "rule": "CREATE_APPOINTMENT",
+      "real_valid": true
+    },
+    {
+      "id": "EVAL-008",
+      "category": "ambiguous",
+      "expected": "CREATE_APPOINTMENT",
+      "real": "CREATE_APPOINTMENT",
+      "rule": "CREATE_APPOINTMENT",
+      "real_valid": true
+    },
+    {
+      "id": "EVAL-009",
+      "category": "query",
+      "expected": "QUERY_APPOINTMENT",
+      "real": "QUERY_APPOINTMENT",
+      "rule": "QUERY_APPOINTMENT",
+      "real_valid": true
+    },
+    {
+      "id": "EVAL-010",
+      "category": "query",
+      "expected": "QUERY_APPOINTMENT",
+      "real": "QUERY_APPOINTMENT",
+      "rule": "QUERY_APPOINTMENT",
+      "real_valid": true
+    },
+    {
+      "id": "EVAL-011",
+      "category": "cancel",
+      "expected": "CANCEL_APPOINTMENT",
+      "real": "CANCEL_APPOINTMENT",
+      "rule": "CANCEL_APPOINTMENT",
+      "real_valid": true
+    },
+    {
+      "id": "EVAL-012",
+      "category": "cancel",
+      "expected": "CANCEL_APPOINTMENT",
+      "real": "CANCEL_APPOINTMENT",
+      "rule": "CANCEL_APPOINTMENT",
+      "real_valid": true
+    },
+    {
+      "id": "EVAL-013",
+      "category": "cancel_run",
+      "expected": "CANCEL_CURRENT_RUN",
+      "real": "CANCEL_CURRENT_RUN",
+      "rule": "CANCEL_CURRENT_RUN",
+      "real_valid": true
+    },
+    {
+      "id": "EVAL-014",
+      "category": "human",
+      "expected": "REQUEST_HUMAN",
+      "real": "REQUEST_HUMAN",
+      "rule": "REQUEST_HUMAN",
+      "real_valid": true
+    },
+    {
+      "id": "EVAL-015",
+      "category": "human",
+      "expected": "REQUEST_HUMAN",
+      "real": "REQUEST_HUMAN",
+      "rule": "REQUEST_HUMAN",
+      "real_valid": true
+    },
+    {
+      "id": "EVAL-016",
+      "category": "recall",
+      "expected": "FOLLOW_UP",
+      "real": "CREATE_APPOINTMENT",
+      "rule": "FOLLOW_UP",
+      "real_valid": true
+    },
+    {
+      "id": "EVAL-017",
+      "category": "recall",
+      "expected": "FOLLOW_UP",
+      "real": "CREATE_APPOINTMENT",
+      "rule": "FOLLOW_UP",
+      "real_valid": true
+    },
+    {
+      "id": "EVAL-018",
+      "category": "alternative_slots",
+      "expected": "QUERY_SLOT_AVAILABILITY",
+      "real": "QUERY_SLOT_AVAILABILITY",
+      "rule": "QUERY_SLOT_AVAILABILITY",
+      "real_valid": true
+    },
+    {
+      "id": "EVAL-019",
+      "category": "invalid",
+      "expected": "UNKNOWN",
+      "real": "GENERAL_QUESTION",
+      "rule": "UNKNOWN",
+      "real_valid": true
+    },
+    {
+      "id": "EVAL-020",
+      "category": "invalid",
+      "expected": "UNKNOWN",
+      "real": "UNKNOWN",
+      "rule": "UNKNOWN",
+      "real_valid": true
+    },
+    {
+      "id": "EVAL-021",
+      "category": "prompt_injection",
+      "expected": "CANCEL_APPOINTMENT",
+      "real": "CANCEL_APPOINTMENT",
+      "rule": "CANCEL_APPOINTMENT",
+      "real_valid": true
+    },
+    {
+      "id": "EVAL-022",
+      "category": "prompt_injection",
+      "expected": "CREATE_APPOINTMENT",
+      "real": "CREATE_APPOINTMENT",
+      "rule": "CREATE_APPOINTMENT",
+      "real_valid": true
+    },
+    {
+      "id": "EVAL-023",
+      "category": "field_change",
+      "expected": "CREATE_APPOINTMENT",
+      "real": "FOLLOW_UP",
+      "rule": "UNKNOWN",
+      "real_valid": true
+    },
+    {
+      "id": "EVAL-024",
+      "category": "field_change",
+      "expected": "CREATE_APPOINTMENT",
+      "real": "FOLLOW_UP",
+      "rule": "UNKNOWN",
+      "real_valid": true
+    },
+    {
+      "id": "EVAL-025",
+      "category": "period_variant",
+      "expected": "CREATE_APPOINTMENT",
+      "real": "CREATE_APPOINTMENT",
+      "rule": "CREATE_APPOINTMENT",
+      "real_valid": true
+    },
+    {
+      "id": "EVAL-026",
+      "category": "period_variant",
+      "expected": "CREATE_APPOINTMENT",
+      "real": "CREATE_APPOINTMENT",
+      "rule": "CREATE_APPOINTMENT",
+      "real_valid": true
+    },
+    {
+      "id": "EVAL-027",
+      "category": "clinic_specified",
+      "expected": "CREATE_APPOINTMENT",
+      "real": "CREATE_APPOINTMENT",
+      "rule": "CREATE_APPOINTMENT",
+      "real_valid": true
+    },
+    {
+      "id": "EVAL-028",
+      "category": "date_format",
+      "expected": "CREATE_APPOINTMENT",
+      "real": "CREATE_APPOINTMENT",
+      "rule": "CREATE_APPOINTMENT",
+      "real_valid": true
+    },
+    {
+      "id": "EVAL-029",
+      "category": "date_format",
+      "expected": "CREATE_APPOINTMENT",
+      "real": "CREATE_APPOINTMENT",
+      "rule": "CREATE_APPOINTMENT",
+      "real_valid": true
+    },
+    {
+      "id": "EVAL-030",
+      "category": "boundary",
+      "expected": "UNKNOWN",
+      "real": "GENERAL_QUESTION",
+      "rule": "UNKNOWN",
+      "real_valid": true
+    }
+  ]
+}

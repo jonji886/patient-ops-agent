@@ -10,7 +10,6 @@ requires-python = ">=3.9"
 dependencies = [
   "fastapi>=0.115,<1",
   "httpx>=0.28,<1",
-  "langgraph>=0.2,<1",
   "pydantic>=2.10,<3",
   "pydantic-settings>=2.6,<3",
   "PyYAML>=6.0,<7",
@@ -22,6 +21,8 @@ dependencies = [
 dev = [
   "pytest>=8,<9",
   "pytest-asyncio>=0.24,<2",
+  "jsonschema>=4,<5",
+  "ruff>=0.8,<1",
 ]
 postgres = [
   "psycopg[binary]>=3.2,<4",
@@ -31,10 +32,14 @@ postgres = [
 patient-ops-agent = "patient_ops_agent.main:run"
 patient-ops-worker = "patient_ops_agent.worker:run"
 patient-ops-token = "patient_ops_agent.token_cli:run"
+patient-ops-supabase-setup = "patient_ops_agent.supabase_setup:run"
 patient-ops-eval-real = "patient_ops_agent.eval_runner:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"patient_ops_agent.mocks" = ["fixtures.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -44,3 +49,11 @@ pythonpath = ["src"]
 [tool.ruff]
 line-length = 100
 target-version = "py39"
+
+[tool.ruff.lint]
+# Gate only on rules that indicate a real defect: syntax errors, undefined
+# names, unused imports and empty f-strings. Style and modernization families
+# (UP, I, SIM, B, FA) are deliberately not enforced: the codebase predates them,
+# and a large mechanical diff would hide real review signal. The explicit list
+# also keeps the gate stable across ruff releases, whose default set changes.
+select = ["E9", "F63", "F7", "F82", "F401", "F541"]

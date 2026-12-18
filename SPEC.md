@@ -14,7 +14,7 @@
 | 项目类型 | AI Agent / Stateful Workflow / API Integration |
 | 当前阶段 | MVP |
 | 目标岗位 | AI Agents 交付工程师 / FDE / AI 应用工程师 |
-| 核心技术 | Python、FastAPI、LangGraph、SQLite（本地）/ PostgreSQL（部署验证） |
+| 核心技术 | Python、FastAPI、显式状态机、SQLite（本地）/ PostgreSQL（部署验证） |
 | 可选技术 | React、OpenTelemetry、LangSmith |
 | MVP 场景 | 创建预约、查询预约、取消预约、人工接管 |
 | 后续扩展 | 修改预约、诊后随访、患者召回、真实渠道适配 |
@@ -45,7 +45,7 @@
 项目需要通过可运行代码、自动化测试和演示证明：
 
 1. Python / FastAPI 服务开发能力；
-2. LangGraph 显式状态与可恢复工作流设计能力；
+2. 显式状态机与可恢复工作流设计能力；
 3. Structured Output 与受控 Tool Calling 能力；
 4. 多业务系统 API 集成与适配能力；
 5. 确认、权限、幂等、重试、对账和补偿能力；
@@ -211,7 +211,7 @@ MVP 包含五个逻辑组件。默认本地 Profile 使用 SQLite 单进程托�
              ▼
 ┌──────────────────────────┐
 │ Agent API                │
-│ LangGraph / Policy       │
+│ Workflow / Policy        │
 │ Tool Executor / Audit    │
 └───────┬─────────┬────────┘
         │         │
@@ -1655,7 +1655,7 @@ patient-ops-agent/
 └── data/synthetic/
 ```
 
-SQLite 是本地开发与单进程演示默认数据库，用于业务 Mock 数据、Checkpoint、Audit、Idempotency Record 和 Outbox。PostgreSQL 保留为 Docker / 接近部署的验证数据库，用于验证多进程 Worker、行级并发和数据库权限隔离；Redis 只有在测试证明需要跨进程锁或短期缓存后再引入。
+SQLite 是本地开发与单进程演示默认数据库，用于业务 Mock 数据、Run 状态、Trace、Idempotency Record 和 Outbox。PostgreSQL 保留为 Docker / 接近部署的验证数据库，用于验证多进程 Worker、行级并发和数据库权限隔离；Redis 只有在测试证明需要跨进程锁或短期缓存后再引入。
 
 ---
 

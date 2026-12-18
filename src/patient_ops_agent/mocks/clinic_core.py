@@ -3,7 +3,8 @@
 import hashlib
 import json
 from copy import deepcopy
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 from threading import RLock
 from typing import Any, Dict, Optional
 from uuid import uuid4
@@ -11,6 +12,7 @@ from uuid import uuid4
 from fastapi import FastAPI, Header, Query
 from fastapi.responses import JSONResponse
 
+from patient_ops_agent.clock import Clock, SystemClock
 from patient_ops_agent.demo import FailureInjector
 
 from .errors import api_error
@@ -20,7 +22,10 @@ from .persistence import DocumentStore
 
 class ClinicCoreData:
     def __init__(self, fixtures: Optional[Dict[str, Any]] = None, database_url: Optional[str] = None,
-                 failure_injector: Optional[FailureInjector] = None) -> None:
+                 failure_injector: Optional[FailureInjector] = None, dynamic_demo: bool = False,
+                 clock: Optional[Clock] = None) -> None:
+        self.dynamic_demo = dynamic_demo
+        self.clock = clock or SystemClock()
         self.persistence = DocumentStore(database_url, "clinic_core") if database_url else None
         saved = self.persistence.load() if self.persistence else None
         catalog = fixtures or load_fixtures()
@@ -70,6 +75,59 @@ class ClinicCoreData:
                 "doctors": self.doctors, "slots": self.slots, "appointments": self.appointments,
                 "operations": self.operations, "idempotency": self.idempotency})
 
+    def extend_slots(self, start_date: date, end_date: date, now: datetime) -> None:
+        """Append deterministic synthetic slots within the next 31 Shanghai dates.
+
+        Caller holds self.lock. Whole-document persistence requires a single writer.
+        """
+        today = now.date()
+        start_date = max(start_date, today)
+        end_date = min(end_date, today + timedelta(days=30))
+        # Different services assigned to the same doctor never overlap.
+        schedule = (
+            ("D001", "SV-CHECKUP", 10, 30),
+            ("D001", "SV-FILLING", 11, 45),
+            ("D001", "SV-CLEANING", 14, 60),
+            ("D001", "SV-CLEANING", 15, 60),
+            ("D002", "SV-CLEANING", 14, 60),
+            ("D002", "SV-CLEANING", 15, 60),
+            ("D003", "SV-EXTRACTION", 10, 45),
+        )
+        doctors = {item["id"]: item for item in self.doctors if item["status"] == "ACTIVE"}
+        services = {item["id"] for item in self.service_items if item["status"] == "ACTIVE"}
+        clinics = {item["id"] for item in self.clinics if item["status"] == "ACTIVE"}
+        added = []
+        day = start_date
+        while day <= end_date:
+            for doctor_id, service_id, hour, duration in schedule:
+                doctor = doctors.get(doctor_id)
+                if (not doctor or doctor["clinic_id"] not in clinics or service_id not in services
+                        or service_id not in doctor.get("service_item_ids", [])):
+                    continue
+                start = datetime.combine(day, time(hour), tzinfo=ZoneInfo("Asia/Shanghai"))
+                end = start + timedelta(minutes=duration)
+                slot_id = f"DYN-{day:%Y%m%d}-{doctor_id}-{service_id}-{hour:02d}"
+                if start <= now or slot_id in self.slots:
+                    continue
+                if any(slot["doctor_id"] == doctor_id and slot["clinic_id"] == doctor["clinic_id"]
+                       and datetime.fromisoformat(str(slot["start_at"])) < end
+                       and start < datetime.fromisoformat(str(slot["end_at"]))
+                       for slot in self.slots.values()):
+                    continue
+                self.slots[slot_id] = {"id": slot_id, "clinic_id": doctor["clinic_id"],
+                    "doctor_id": doctor_id, "service_item_id": service_id,
+                    "start_at": start.isoformat(), "end_at": end.isoformat(),
+                    "status": "AVAILABLE", "version": 1}
+                added.append(slot_id)
+            day += timedelta(days=1)
+        if added:
+            try:
+                self.persist()
+            except Exception:
+                for slot_id in added:
+                    del self.slots[slot_id]
+                raise
+
     @staticmethod
     def request_hash(body: Dict[str, Any]) -> str:
         raw = json.dumps(body, sort_keys=True, ensure_ascii=False, default=str).encode()
@@ -107,8 +165,13 @@ def create_clinic_core_app(data: Optional[ClinicCoreData] = None) -> FastAPI:
         period: Optional[str] = Query(default=None),
     ):
         end = end_date or start_date
+        with state.lock:
+            now = state.clock.now().astimezone(ZoneInfo("Asia/Shanghai")) if state.dynamic_demo else None
+            if now:
+                state.extend_slots(start_date, end, now)
+            snapshot = deepcopy(list(state.slots.values()))
         result = []
-        for slot in state.slots.values():
+        for slot in snapshot:
             start = datetime.fromisoformat(str(slot["start_at"]))
             hour = start.hour
             matching_period = not period or (
@@ -118,6 +181,7 @@ def create_clinic_core_app(data: Optional[ClinicCoreData] = None) -> FastAPI:
             )
             if (
                 slot["status"] == "AVAILABLE"
+                and (now is None or start > now)
                 and slot["service_item_id"] == service_item_id
                 and start_date <= start.date() <= end
                 and (not clinic_id or slot["clinic_id"] == clinic_id)
@@ -161,6 +225,8 @@ def create_clinic_core_app(data: Optional[ClinicCoreData] = None) -> FastAPI:
             slot = state.slots.get(body.get("slot_id"))
             if not slot:
                 return api_error(404, "SLOT_NOT_FOUND", "slot not found")
+            if state.dynamic_demo and datetime.fromisoformat(str(slot["start_at"])) <= state.clock.now():
+                return api_error(409, "SLOT_OCCUPIED", "slot is no longer in the future")
             if state.failure_injector and state.failure_injector.consume("clinic.slot_conflict"):
                 slot["status"] = "BOOKED"
                 slot["version"] += 1

@@ -24,8 +24,27 @@ export class ApiError extends Error {
   }
 }
 
+/** crypto.randomUUID is only available in secure contexts (HTTPS / localhost).
+ * Fall back to crypto.getRandomValues (available over plain HTTP) so deployed
+ * HTTP demos keep working. */
+export function uuid(): string {
+  const c: Crypto | undefined = globalThis.crypto;
+  if (c && typeof c.randomUUID === "function") return c.randomUUID();
+  if (c && typeof c.getRandomValues === "function") {
+    const bytes = c.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0"));
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (ch) => {
+    const r = (Math.random() * 16) | 0;
+    return (ch === "x" ? r : (r & 0x3) | 0x8).toString(16);
+  });
+}
+
 function requestId(): string {
-  return crypto.randomUUID();
+  return uuid();
 }
 
 async function request<T>(
@@ -193,6 +212,10 @@ export function listAdminRuns(token: string): Promise<AdminRunSummary[]> {
 
 export function getAdminDashboard(token: string): Promise<AdminDashboard> {
   return request<AdminDashboard>("/api/v1/admin/dashboard", {}, token);
+}
+
+export function getAdminHealthMetrics(token: string): Promise<import('./types').AdminHealthMetrics> {
+  return request<import('./types').AdminHealthMetrics>("/api/v1/admin/health-metrics", {}, token);
 }
 
 export function getAdminRun(token: string, runId: string): Promise<Run> {

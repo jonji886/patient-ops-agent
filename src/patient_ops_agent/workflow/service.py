@@ -3,6 +3,9 @@
 import hashlib
 import json
 import re
+import time
+import httpx
+from pydantic import ValidationError
 from datetime import date, timedelta
 from typing import Any, Dict, Optional
 from uuid import uuid4
@@ -92,11 +95,25 @@ class AgentWorkflow:
                 return self._prepare_cancel_confirmation(run, selected, trace_id)
             run.current_reply = "请回复候选列表中的预约编号。"
             return self._save(run)
-        result = await self.understanding.understand(UnderstandingRequest(message=text, current_fields={
-            "intent": run.intent, "service_item_id": run.service_item_id, "requested_date": run.requested_date}))
+        understanding_started = time.monotonic()
+        try:
+            result = await self.understanding.understand(UnderstandingRequest(message=text, current_fields={
+                "intent": run.intent, "service_item_id": run.service_item_id, "requested_date": run.requested_date,
+                "business_clock": self.clock.now().isoformat()}))
+        except (httpx.HTTPError, ValidationError, ValueError, KeyError, IndexError, TypeError):
+            self._trace(run, trace_id, "understanding_failed", "UNDERSTANDING_REQUEST", status="FAILED",
+                        details={"provider": type(self.understanding).__name__,
+                                 "model": getattr(self.understanding, "model", None),
+                                 "prompt_version": "understanding-v1",
+                                 "duration_ms": round((time.monotonic() - understanding_started) * 1000, 1)})
+            return self.handoff(run.id, actor, "UNDERSTANDING_FAILED", trace_id)
         self._trace(run, trace_id, "understanding_produced", "UNDERSTANDING_REQUEST",
                     details={"intent": result.intent.value, "confidence": result.confidence,
-                             "proposed_action": result.proposed_action.value})
+                             "proposed_action": result.proposed_action.value,
+                             "provider": type(self.understanding).__name__,
+                             "model": getattr(self.understanding, "model", None),
+                             "prompt_version": "understanding-v1",
+                             "duration_ms": round((time.monotonic() - understanding_started) * 1000, 1)})
         intent = result.intent
         if run.intent == Intent.CREATE_APPOINTMENT.value and intent is Intent.UNKNOWN:
             intent = Intent.CREATE_APPOINTMENT
@@ -179,8 +196,18 @@ class AgentWorkflow:
             run.clinic_id = clinics[0]["id"]
         if result.doctor_text:
             doctors = await self.clinic.doctors(run.clinic_id)
-            doctor = next((item for item in doctors if item["name"] == result.doctor_text), None)
+            matches = [item for item in doctors if result.doctor_text.endswith(item["name"])]
+            doctor = matches[0] if len(matches) == 1 else None
             if doctor and doctor["id"] != run.doctor_id: run.doctor_id = doctor["id"]; changed = True
+            if doctor:
+                run.doctor_preference_explicit = True
+        if changed and run.selected_slot_id:
+            run.selected_slot_id = None
+            run.selected_slot_version = None
+            run.candidate_slots = []
+            run.candidate_slot_ids = []
+            if not run.doctor_preference_explicit:
+                run.doctor_id = None
         if changed and run.confirmation_id:
             confirmation = self.store.get_confirmation(run.confirmation_id)
             if confirmation:
@@ -405,7 +432,12 @@ class AgentWorkflow:
         slots = await self.clinic.search_slots(service_item_id=run.service_item_id,
             clinic_id=run.clinic_id, doctor_id=run.doctor_id, start_date=run.requested_date,
             end_date=run.requested_date, period=run.requested_period)
-        run.candidate_slots = [slot.model_dump(mode="json") for slot in slots]
+        clinics = {item["id"]: item["name"] for item in await self.clinic.clinics()}
+        doctors = {item["id"]: item["name"] for item in await self.clinic.doctors(run.clinic_id)}
+        services = {item["id"]: item["name"] for item in await self.clinic.service_items()}
+        run.candidate_slots = [{**slot.model_dump(mode="json"), "clinic_name": clinics.get(slot.clinic_id),
+            "doctor_name": doctors.get(slot.doctor_id), "service_item_name": services.get(slot.service_item_id)}
+            for slot in slots]
         run.candidate_slot_ids = [slot.id for slot in slots]
         if not slots:
             run.workflow_step = WorkflowStep.COLLECTING_REQUIREMENTS
@@ -455,7 +487,12 @@ class AgentWorkflow:
             start_date=start_date,
             end_date=end_date,
         )
-        run.candidate_slots = [slot.model_dump(mode="json") for slot in slots]
+        clinics = {item["id"]: item["name"] for item in await self.clinic.clinics()}
+        doctors = {item["id"]: item["name"] for item in await self.clinic.doctors(run.clinic_id)}
+        services = {item["id"]: item["name"] for item in await self.clinic.service_items()}
+        run.candidate_slots = [{**slot.model_dump(mode="json"), "clinic_name": clinics.get(slot.clinic_id),
+            "doctor_name": doctors.get(slot.doctor_id), "service_item_name": services.get(slot.service_item_id)}
+            for slot in slots]
         run.candidate_slot_ids = [slot.id for slot in slots]
         if slots:
             run.workflow_step = WorkflowStep.WAITING_SELECTION
@@ -497,8 +534,7 @@ class AgentWorkflow:
         confirmation = self._new_confirmation(run, "CREATE_APPOINTMENT", slot_id, slot_version, parameters)
         run.confirmation_id = confirmation.id; run.workflow_step = WorkflowStep.WAITING_CONFIRMATION
         run.run_status = AgentRunStatus.WAITING_PATIENT; run.action_required = "CONFIRMATION"
-        run.current_reply = (f"请确认预约：诊所 {run.clinic_id}，服务 {run.service_item_id}，医生 {run.doctor_id}，"
-                             f"时间 {slot['start_at']}。")
+        run.current_reply = "请核对下方预约信息，确认后提交。"
         saved = self._save(run)
         self._trace(saved, trace_id, "confirmation_prepared", "PREPARING_CONFIRMATION",
                     details={"confirmation_id": confirmation.id, "parameter_hash": confirmation.parameter_hash})
@@ -565,11 +601,12 @@ class AgentWorkflow:
         confirmation = self.store.get_confirmation(confirmation_id)
         if not confirmation or run.confirmation_id != confirmation_id:
             raise WorkflowError("INVALID_REQUEST", "confirmation is not bound to this run")
+        if run.workflow_step is not WorkflowStep.WAITING_CONFIRMATION or confirmation.status is not ConfirmationStatus.PENDING:
+            raise WorkflowError("INVALID_REQUEST", "confirmation is no longer pending")
         if confirmation.expires_at <= self.clock.now():
             confirmation.status = ConfirmationStatus.EXPIRED; self.store.save_confirmation(confirmation)
             raise WorkflowError("INVALID_REQUEST", "confirmation expired")
         confirmation.status = ConfirmationStatus.CONFIRMED; confirmation.confirmed_at = self.clock.now()
-        self.store.save_confirmation(confirmation)
         decision = self.policy.authorize_high_risk(run, confirmation, actor.patient_id,
             parameter_hash(confirmation.parameters), run.patient_id, self.clock.now())
         self._trace(run, trace_id, "policy_decision", "VALIDATING_EXECUTION", status=decision.code,
@@ -577,10 +614,11 @@ class AgentWorkflow:
         if not decision.allowed:
             raise WorkflowError("FORBIDDEN", decision.code, 403)
         run.operation_id = run.operation_id or f"OP-{uuid4().hex[:16]}"
-        confirmation.status = ConfirmationStatus.CONSUMED; self.store.save_confirmation(confirmation)
+        run.execution_started_at = self.clock.now()
+        confirmation.status = ConfirmationStatus.CONSUMED
         run.workflow_step = WorkflowStep.EXECUTING_CORE_ACTION
         run.core_business_status = CoreBusinessStatus.EXECUTING; run.action_required = "NONE"
-        run = self._save(run)
+        run = self.store.save_execution_start(run, confirmation)
         return await self._execute_core(run, confirmation, trace_id)
 
     async def _execute_core(self, run: AgentRun, confirmation: ConfirmationRecord, trace_id: str) -> AgentRun:
@@ -597,15 +635,14 @@ class AgentWorkflow:
         for attempt in range(1, self.max_retry_attempts + 1):
             run.attempt_count = attempt
             started = self.clock.now()
+            started_monotonic = time.monotonic()
             try:
                 if tool == "create_appointment":
                     response = await self.clinic.create_appointment(payload, run.operation_id)
                 else:
                     response = await self.clinic.cancel_appointment(run.appointment_id, payload, run.operation_id)
-                self._tool(run, tool, attempt, payload, response, "SUCCEEDED", None, started)
-                return await self._verify_core(run, confirmation, response, trace_id)
             except GatewayError as exc:
-                self._tool(run, tool, attempt, payload, {}, "FAILED", exc.code, started)
+                self._tool(run, tool, attempt, payload, {}, "FAILED", exc.code, started, started_monotonic)
                 run.last_error_code = exc.code; run.last_error_message = exc.message
                 if exc.outcome == "UNKNOWN":
                     run.core_business_status = CoreBusinessStatus.OUTCOME_UNKNOWN
@@ -624,6 +661,9 @@ class AgentWorkflow:
                     run.core_business_status = CoreBusinessStatus.FAILED; run.run_status = AgentRunStatus.FAILED
                     run.workflow_step = WorkflowStep.TERMINAL; run.completed_at = self.clock.now()
                     return self._save(run)
+                continue
+            self._tool(run, tool, attempt, payload, response, "SUCCEEDED", None, started, started_monotonic)
+            return await self._verify_core(run, confirmation, response, trace_id)
         return self.handoff(run.id, ActorContext(actor_id=run.actor_id, patient_id=run.patient_id,
             verification_level="CHANNEL_AUTHENTICATED", verified_at=run.verified_at), "RETRY_EXHAUSTED", trace_id)
 
@@ -645,7 +685,14 @@ class AgentWorkflow:
     async def _verify_core(self, run: AgentRun, confirmation: ConfirmationRecord,
                            response: Dict[str, Any], trace_id: str) -> AgentRun:
         appointment_id = response["appointment_id"]
-        appointment = await self.clinic.appointment(appointment_id)
+        try:
+            appointment = await self.clinic.appointment(appointment_id)
+        except (GatewayError, httpx.HTTPError, ValidationError, ValueError, KeyError):
+            run.core_business_status = CoreBusinessStatus.OUTCOME_UNKNOWN
+            run.workflow_step = WorkflowStep.RECONCILING_CORE_RESULT
+            run = self._save(run)
+            return self.handoff(run.id, ActorContext(actor_id=run.actor_id, patient_id=run.patient_id,
+                verification_level=run.verification_level, verified_at=run.verified_at), "UNKNOWN", trace_id)
         expected_status = "CONFIRMED" if confirmation.action_type == "CREATE_APPOINTMENT" else "CANCELLED"
         if appointment.patient_id != run.patient_id or appointment.status.value != expected_status:
             run.core_business_status = CoreBusinessStatus.FAILED; run.run_status = AgentRunStatus.FAILED
@@ -675,17 +722,11 @@ class AgentWorkflow:
             base["recall_status"] = run.recall_status
         events = [OutboxEvent(id=f"OUT-{uuid4().hex[:12]}", run_id=run.id,
             operation_id=run.operation_id, event_type="WRITEBACK", payload=base, next_attempt_at=now, created_at=now)]
-        consent = await self.patient_ops.consent(run.patient_id, "web_simulator")
-        if consent.get("allowed"):
-            events.append(OutboxEvent(id=f"OUT-{uuid4().hex[:12]}", run_id=run.id,
-                operation_id=run.operation_id, event_type="NOTIFICATION",
-                payload={"patient_id": run.patient_id, "appointment_id": run.appointment_id,
-                         "message": "预约业务已处理完成"}, next_attempt_at=now, created_at=now))
-            run.notification_status = SideEffectStatus.PENDING
-        else:
-            run.notification_status = SideEffectStatus.NOT_REQUIRED
-            self._trace(run, trace_id, "notification_suppressed_by_consent", "ENQUEUEING_NOTIFICATION",
-                        status="NOT_REQUIRED")
+        events.append(OutboxEvent(id=f"OUT-{uuid4().hex[:12]}", run_id=run.id,
+            operation_id=run.operation_id, event_type="NOTIFICATION",
+            payload={"patient_id": run.patient_id, "appointment_id": run.appointment_id,
+                     "message": "预约业务已处理完成"}, next_attempt_at=now, created_at=now))
+        run.notification_status = SideEffectStatus.PENDING
         run.writeback_status = SideEffectStatus.PENDING
         run.run_status = AgentRunStatus.COMPLETED_WITH_PENDING_SIDE_EFFECTS
         run.workflow_step = WorkflowStep.TERMINAL; run.completed_at = now
@@ -726,10 +767,14 @@ class AgentWorkflow:
         task = self.store.get_manual_task(task_id)
         if not task or task.status.value != "RESOLVED" or not task.resolution:
             raise WorkflowError("INVALID_REQUEST", "resolved task with resolution is required")
+        if task.assigned_operator_id != operator_id:
+            raise WorkflowError("FORBIDDEN", "assigned operator is required", 403)
+        if task.reason_code == "SIDE_EFFECT_FAILED":
+            raise WorkflowError("INVALID_REQUEST", "side-effect repair cannot reopen the completed appointment")
         task.status = task.status.__class__.RETURNED_TO_AGENT
         run = self._run(task.run_id); run.execution_owner = ExecutionOwner.AGENT
         run.run_status = AgentRunStatus.WAITING_PATIENT; run.workflow_step = WorkflowStep.UNDERSTANDING_REQUEST
-        run.confirmation_id = None; run.action_required = "NONE"
+        run.confirmation_id = None; run.manual_task_id = None; run.action_required = "NONE"
         run.current_reply = "人工已处理并交还 Agent，请重新确认下一步。"
         run.current_reply_author = "AGENT"
         saved = self.store.save_return_to_agent(run, task); self._trace(saved, trace_id, "run_returned_to_agent", "UNDERSTANDING_REQUEST")
@@ -792,9 +837,9 @@ class AgentWorkflow:
             node=node, tool_name=tool_name, status=status, details=merged))
 
     def _tool(self, run: AgentRun, tool: str, attempt: int, payload: Dict[str, Any], output: Dict[str, Any],
-              status: str, error_code: Optional[str], started: Any) -> None:
+              status: str, error_code: Optional[str], started: Any, started_monotonic: float) -> None:
         masked = {k: ("P***" if k == "patient_id" else v) for k, v in payload.items()}
         self.store.add_tool_execution(ToolExecution(id=f"TOOL-{uuid4().hex[:12]}", run_id=run.id,
             operation_id=run.operation_id, attempt_no=attempt, tool_name=tool, masked_input=masked,
             masked_output=output, status=status, error_code=error_code, started_at=started,
-            completed_at=self.clock.now()))
+            completed_at=self.clock.now(), duration_ms=round((time.monotonic() - started_monotonic) * 1000, 1)))

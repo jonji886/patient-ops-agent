@@ -22,6 +22,9 @@ export interface Slot {
   clinic_id: string;
   service_item_id: string;
   doctor_id: string;
+  clinic_name?: string | null;
+  service_item_name?: string | null;
+  doctor_name?: string | null;
   start_at: string;
   end_at: string;
   status: string;
@@ -210,6 +213,7 @@ export interface AdminDashboard {
   metrics: {
     total_runs: number;
     successful_appointments: number;
+    existing_appointment_hits: number;
     appointment_completion_rate: number | null;
     waiting_patient: number;
     waiting_human: number;
@@ -223,6 +227,17 @@ export interface AdminDashboard {
   daily_trend: AdminDailyTrend[];
   error_distribution: AdminMetricBucket[];
   action_items: AdminActionItem[];
+}
+
+export interface AdminHealthMetrics {
+  generated_at: string;
+  pending_outbox: number;
+  failed_outbox: number;
+  oldest_pending_seconds: number | null;
+  outbox_attempts: number;
+  alerts: { code: string; count: number }[];
+  understanding: { calls: number; failures: number; p95_ms: number | null };
+  tools: { tool: string; calls: number; failures: number; p95_ms: number | null }[];
 }
 
 export interface ConversationResponse {

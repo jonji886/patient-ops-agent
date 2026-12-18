@@ -5,7 +5,7 @@ LLM 不决定患者是否应该被召回。召回资格由确定性代码基于 
 """
 
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date
 from enum import Enum
 from typing import Any, Dict, List, Optional
 

@@ -32,7 +32,7 @@ agent-worker ─→ patient-ops-mock（Outbox 回写与通知、延迟对账）
 | `CLINIC_CORE_DATABASE_URL` | `clinic_core_app` 角色连接串 |
 | `ACTOR_TOKEN_SIGNING_SECRET` | 强随机值，例如 `openssl rand -hex 32`。不要用可读单词 |
 | `LLM_PROVIDER` / `DEEPSEEK_API_KEY` / `DEEPSEEK_MODEL` | 真实模型演示填 `deepseek` + Key + 模型名 |
-| `WEB_PORT` | 对外端口，默认 8099 |
+| `WEB_PORT` | 对外端口，默认 8099 |\n| `PIP_INDEX_URL` | 可选。镜像构建用的 Python 索引，默认官方 PyPI |\n| `NPM_REGISTRY` | 可选。镜像构建用的 npm registry，默认官方源 |\n\n国内主机构建镜像时，`files.pythonhosted.org` 常常读超时（索引可达但下载包文件失败）。\n此时在 `.env` 里指定可信镜像源即可，无需改 Dockerfile，也不会把镜像源硬编码进代码：\n\n```bash\nPIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple\nNPM_REGISTRY=https://registry.npmjs.org   # 若 npm 也超时再换可信镜像\n```\n\n默认值保持官方源，因此 CI 的镜像构建不会被镜像源悄悄替换。
 
 运行时**不需要** `SUPABASE_ADMIN_DATABASE_URL`；按最小权限原则不要放进部署环境。
 权限 600：`chmod 600 .env`。

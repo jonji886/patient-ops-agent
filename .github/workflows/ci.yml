@@ -14,14 +14,24 @@ concurrency:
 jobs:
   backend:
     name: Backend (Python ${{ matrix.python-version }})
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runs-on }}
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.9", "3.11"]
+        include:
+          # Python 3.9 is EOL upstream: actions/python-versions only builds 3.9.x
+          # for ubuntu-22.04 and 24.04 (checked against versions-manifest.json),
+          # so this leg must stay pinned. ubuntu-latest moved to 26.04, where
+          # setup-python cannot find 3.9 and the job fails before any test runs.
+          - python-version: "3.9"
+            runs-on: ubuntu-24.04
+          # 3.11 is built for 26.04 as well, so this leg tracks the moving image
+          # and gives an early signal when ubuntu-latest changes underneath us.
+          - python-version: "3.11"
+            runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
@@ -43,8 +53,8 @@ jobs:
     name: Web typecheck, build and E2E
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip
@@ -53,7 +63,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install '.[dev]'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
@@ -75,7 +85,7 @@ jobs:
     name: Container images build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build agent image
         run: docker build -t patient-ops-agent:ci .
       - name: Build web image

@@ -1,0 +1,118 @@
+# Supabase-hosted PostgreSQL deployment profile.
+#
+# Topology follows docs/architecture.md section 5.5: five application processes
+# and no local database container, because Supabase provides the PostgreSQL
+# instance with three schemas (agent_ops / patient_ops / clinic_core) and three
+# least-privilege roles. Provisioning is a separate one-off step
+# (patient-ops-supabase-setup); this file assumes it has already run.
+#
+# Only web publishes a port. agent-api and the two mock services stay on the
+# internal compose network behind nginx, so the API cannot be reached directly,
+# cannot bypass the proxy, and cannot collide with other services on the host.
+#
+# Do NOT scale clinic-core-mock. The mock persists its whole document, so a
+# second replica would clobber the first; that single-writer invariant is
+# exactly what makes DYNAMIC_DEMO safe on this profile.
+#
+# Usage:
+#   cp .env.example .env   # Supabase URLs, model key, strong signing secret
+#   docker compose -p patient-ops -f deploy/docker-compose.supabase.yml up -d --build
+
+x-app-env: &app-env
+  APP_ENV: ${APP_ENV:-demo}
+  AGENT_DATABASE_URL: ${AGENT_DATABASE_URL:?set AGENT_DATABASE_URL in .env}
+  PATIENT_OPS_DATABASE_URL: ${PATIENT_OPS_DATABASE_URL:?set PATIENT_OPS_DATABASE_URL in .env}
+  CLINIC_CORE_DATABASE_URL: ${CLINIC_CORE_DATABASE_URL:?set CLINIC_CORE_DATABASE_URL in .env}
+  ACTOR_TOKEN_SIGNING_SECRET: ${ACTOR_TOKEN_SIGNING_SECRET:?set a strong random value in .env}
+  PATIENT_OPS_BASE_URL: http://patient-ops-mock:8001
+  CLINIC_CORE_BASE_URL: http://clinic-core-mock:8002
+  LLM_PROVIDER: ${LLM_PROVIDER:-fake}
+  DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+  DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-}
+  LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-30}
+  LLM_MAX_ATTEMPTS: ${LLM_MAX_ATTEMPTS:-1}
+  LLM_FALLBACK_ENABLED: ${LLM_FALLBACK_ENABLED:-true}
+  LLM_FAILURE_THRESHOLD: ${LLM_FAILURE_THRESHOLD:-3}
+  LLM_RECOVERY_TIMEOUT_SECONDS: ${LLM_RECOVERY_TIMEOUT_SECONDS:-60}
+  RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+  RATE_LIMIT_LOGIN_PER_MINUTE: ${RATE_LIMIT_LOGIN_PER_MINUTE:-10}
+  RATE_LIMIT_MESSAGE_PER_MINUTE: ${RATE_LIMIT_MESSAGE_PER_MINUTE:-30}
+  OUTBOX_LEASE_SECONDS: ${OUTBOX_LEASE_SECONDS:-60}
+  RECOVERY_DELAY_SECONDS: ${RECOVERY_DELAY_SECONDS:-30}
+  # A real-clock deployment must keep this on: expired-slot filtering only runs
+  # in dynamic mode, so without it the 2026-08 fixture slots are offered as
+  # bookable dates in the past.
+  DYNAMIC_DEMO: ${DYNAMIC_DEMO:-true}
+  # The scenario controller and failure injector are wired only in the SQLite
+  # embedded profile. Left off here; the API answers 404
+  # DEMO_SCENARIOS_DISABLED and the web panel hides itself.
+  ENABLE_DEMO_SCENARIOS: "false"
+
+x-health: &health
+  interval: 15s
+  timeout: 5s
+  retries: 5
+  start_period: 30s
+
+services:
+  patient-ops-mock:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command: ["python", "-m", "uvicorn", "patient_ops_agent.mocks.patient_main:app",
+              "--host", "0.0.0.0", "--port", "8001"]
+    environment:
+      APP_ENV: ${APP_ENV:-demo}
+      PATIENT_OPS_DATABASE_URL: ${PATIENT_OPS_DATABASE_URL:?set PATIENT_OPS_DATABASE_URL in .env}
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=4).status == 200 else 1)"]
+
+  clinic-core-mock:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command: ["python", "-m", "uvicorn", "patient_ops_agent.mocks.clinic_main:app",
+              "--host", "0.0.0.0", "--port", "8002"]
+    environment:
+      APP_ENV: ${APP_ENV:-demo}
+      CLINIC_CORE_DATABASE_URL: ${CLINIC_CORE_DATABASE_URL:?set CLINIC_CORE_DATABASE_URL in .env}
+      DYNAMIC_DEMO: ${DYNAMIC_DEMO:-true}
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8002/health', timeout=4).status == 200 else 1)"]
+
+  agent-api:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment: *app-env
+    depends_on:
+      patient-ops-mock: {condition: service_healthy}
+      clinic-core-mock: {condition: service_healthy}
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status == 200 else 1)"]
+
+  agent-worker:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command: ["patient-ops-worker"]
+    environment: *app-env
+    depends_on:
+      agent-api: {condition: service_healthy}
+
+  web:
+    build:
+      context: ../web
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-8099}:80"
+    depends_on:
+      agent-api: {condition: service_healthy}

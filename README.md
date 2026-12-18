@@ -102,7 +102,9 @@ npm run dev
 
 默认仍使用固定测试时钟。若希望“明天下午洗牙”随实际日期变化，在启动前设置 `DYNAMIC_DEMO=true`：业务时钟使用上海系统时间，Clinic Core 按查询按日稳定追加未来 31 天内的虚构号源，并保留既有预约与号源状态。确认有效期会随实际时间流逝。
 
-此模式仅支持非生产 SQLite **单实例、单写入者**：内嵌模式只运行一个 `patient-ops-agent`，不要同时运行独立 Clinic Core 或其他进程访问同一 Clinic Core 数据库；独立 `clinic_main` 也可使用该开关，但必须独占数据库。Mock 使用整份文档覆盖保存，数据库事务不是跨实例并发保护，程序不会检测其他非协作写入者；PostgreSQL、多副本及生产环境不支持此模式。旧数据不重置，实际可约量可能因历史占用减少。
+此模式要求非生产环境，且 Clinic Core **只有一个写入者**：内嵌模式只运行一个 `patient-ops-agent`，不要同时运行独立 Clinic Core 或其他进程访问同一 Clinic Core 数据库；独立 `clinic_main` 也可使用该开关，但必须独占数据库；PostgreSQL Profile 下则必须只有一个 `clinic-core-mock` 副本。Mock 使用整份文档覆盖保存，数据库事务不是跨实例并发保护，程序不会检测其他非协作写入者。**该约束是结构性的（单写入者），与数据库引擎无关**，因此 SQLite 与 PostgreSQL Profile 都支持；把它水平扩容到多副本会破坏它。生产环境始终禁用。旧数据不重置，实际可约量可能因历史占用减少。
+
+> 任何跑在真实时钟上的部署都必须开启此模式：过期号源过滤只在该模式下执行（`clinic_core.py` 的 slot 查询分支），否则 fixtures 中的历史号源会被当作可预约时段返回给患者。
 
 ### 5 分钟 Happy Path
 
@@ -145,7 +147,7 @@ npm run dev
 | `SUPABASE_ADMIN_DATABASE_URL` | 空 | 仅执行 `patient-ops-supabase-setup` 初始化 Supabase schema 与角色时必填 |
 | `POSTGRES_PASSWORD` 等四个密码 | 占位值 | 仅运行 `docker compose` 前必须设置 |
 | `DEMO_BUSINESS_CLOCK` | `2026-08-14T09:00:00+08:00` | SQLite + fake 默认固定业务时钟；DeepSeek / PostgreSQL Profile 使用系统时钟 |
-| `DYNAMIC_DEMO` | `false` | 显式启用上海系统时钟及滚动合成号源；仅非生产 SQLite 单实例 |
+| `DYNAMIC_DEMO` | `false` | 显式启用上海系统时钟及滚动合成号源；非生产环境，且 Clinic Core 仅单写入者（SQLite 与 PostgreSQL Profile 均支持） |
 | `ACTOR_TOKEN_SIGNING_SECRET` | 开发占位值 | 本地替换即可，**不要提交真实值** |
 
 完整配置说明见 [docs/architecture.md §19](docs/architecture.md)。

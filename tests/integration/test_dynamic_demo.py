@@ -80,12 +80,27 @@ def test_dynamic_mode_clock_and_supported_profiles():
     assert Settings(_env_file=None).dynamic_demo is False
     assert isinstance(runtime_clock(True, "fake", None, True), SystemClock)
     Settings(_env_file=None, dynamic_demo=True).validate_dynamic_demo_configuration()
-    for settings in (
-        Settings(_env_file=None, dynamic_demo=True, app_env="production"),
-        Settings(_env_file=None, dynamic_demo=True, agent_database_url="postgresql://localhost/db"),
-    ):
-        with pytest.raises(ValueError, match="single-instance"):
-            settings.validate_dynamic_demo_configuration()
+    # The single-writer invariant is structural, not engine-specific: the
+    # PostgreSQL profile runs exactly one clinic-core-mock replica owning the
+    # clinic_core schema, so rolling slots are as safe there as on SQLite.
+    Settings(_env_file=None, dynamic_demo=True,
+             agent_database_url="postgresql://localhost/db",
+             patient_ops_database_url="postgresql://localhost/db",
+             clinic_core_database_url="postgresql://localhost/db").validate_dynamic_demo_configuration()
+    # Production stays excluded: rolling synthetic slots are not real capacity.
+    with pytest.raises(ValueError, match="production"):
+        Settings(_env_file=None, dynamic_demo=True, app_env="production").validate_dynamic_demo_configuration()
+
+
+def test_dynamic_demo_does_not_bypass_the_uniform_storage_profile_check():
+    # Relaxing the engine restriction must not relax profile uniformity; mixing
+    # SQLite and PostgreSQL is still rejected, by the storage check.
+    settings = Settings(_env_file=None, dynamic_demo=True, agent_database_url="postgresql://localhost/db")
+
+    settings.validate_dynamic_demo_configuration()
+
+    with pytest.raises(ValueError, match="same SQLite or PostgreSQL profile"):
+        settings.validate_storage_configuration()
 
 
 @pytest.mark.asyncio

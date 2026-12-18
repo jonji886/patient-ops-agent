@@ -135,9 +135,23 @@ class Settings(BaseSettings):
             )
 
     def validate_dynamic_demo_configuration(self) -> None:
-        if self.dynamic_demo and (self.app_env == "production" or not self.uses_sqlite
-                                  or not is_sqlite_url(self.clinic_core_database_url)):
-            raise ValueError("DYNAMIC_DEMO requires non-production SQLite single-instance mode")
+        """Reject rolling synthetic slots only where they are actually unsafe.
+
+        The real constraint is a single Clinic Core writer, because the mock
+        saves its whole document and no database transaction protects two
+        writers from clobbering each other. That invariant is structural rather
+        than engine-specific: it holds for the SQLite embedded profile (one
+        `patient-ops-agent` process) and for the PostgreSQL profile (exactly one
+        `clinic-core-mock` replica owning the `clinic_core` schema), and it is
+        broken by scaling either out rather than by choosing PostgreSQL.
+
+        Production stays excluded for a correctness reason, not a deployment
+        one: expired-slot filtering only runs in this mode, so a real-clock
+        deployment without it would offer past slots as bookable.
+        """
+
+        if self.dynamic_demo and self.app_env == "production":
+            raise ValueError("DYNAMIC_DEMO is unavailable in production")
 
     def validate_lark_configuration(self) -> None:
         if self.lark_synthetic_sync_enabled:
